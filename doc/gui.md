@@ -67,15 +67,36 @@ end
 
 相关接口：
 
-- `item_slot(id, context=0, allow_interact=true, gap?) -> type, stack, prefix`：排入当前布局并读取物品格，空格返回 `0, 0, 0`。传入非负 `gap` 时，按原版格子绘制尺寸布局，并设置行列间距。
+- `item_slot(id, context=0, allow_interact=true, gap?) -> type, stack, prefix, identity`：排入当前布局并读取物品格，空格返回 `0, 0, 0, nil`。传入非负 `gap` 时，按原版格子绘制尺寸布局，并设置行列间距。
 - `item_slot_size() -> size, padding`：返回当前原版格子的边长和面板单侧内边距，可用于计算网格所需宽度。
-- `set_item_slot(id, type, stack=1, prefix=0) -> bool`：替换格中物品。槽位不存在时按默认上下文创建。词缀 ID 为 `0` 时不附加词缀，非零时调用原版词缀逻辑。无法应用指定词缀时返回 `false`，保留原有物品。
-- `get_item_slot(id) -> type, stack, prefix`：读取物品，不要求当前正在绘制窗口。第三个值是原版词缀 ID，`0` 表示无词缀。
+- `set_item_slot(id, type|identity, stack=1, prefix=0) -> bool`：替换格中物品。槽位不存在时按默认上下文创建。第二参数为数字时按物品 ID 设置；为字符串时按稳定标识找回（见下）。词缀 ID 为 `0` 时不附加词缀，非零时调用原版词缀逻辑。无法应用指定词缀或找不到标识时返回 `false`，保留原有物品。
+- `get_item_slot(id) -> type, stack, prefix, identity`：读取物品，不要求当前正在绘制窗口。第三个值是原版词缀 ID，`0` 表示无词缀。
 - `clear_item_slot(id)`：清空物品格。
 
 绘制和原版交互在 Lua 回调返回后执行，因此本帧点击或拖放产生的变化通常在下一帧读到。
 
 Mod 卸载时槽位会自动销毁。格中物品和选中状态都是运行时数据，不会写入角色存档，也不会自动返还物品。
+
+### 物品格的存读档
+
+自定义物品的数字 `type` 是本次启动分配的 runtime_id：换一批 Mod（或换个加载顺序）后同一格 ID 会指向另一个物品。`identity` 是跨次启动稳定的标识字符串（格式 `modloader:mod:内部名`，视为不透明令牌，请原样保存/回传，不要手工拼接）；原版物品恒为 `nil`，用 `type` 保存即可。
+
+```lua
+return {
+    on_save = function(ctx)
+        local type, stack, prefix, identity = mod.gui.get_item_slot("material")
+        ctx.save.write({ identity = identity, type = type,
+                         stack = stack, prefix = prefix }, 1)
+    end,
+    on_load = function(ctx)
+        local data = ctx.save.read() or {}
+        mod.gui.set_item_slot("material", data.identity or data.type or 0,
+                              data.stack or 1, data.prefix or 0)
+    end,
+}
+```
+
+标识对应的 Mod 没装时 `set_item_slot` 返回 `false` 并保留格子原状，装回后即可恢复。
 
 ## 生命周期单窗口（`on_gui`）
 

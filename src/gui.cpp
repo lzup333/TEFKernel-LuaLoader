@@ -65,6 +65,8 @@
 #include "tefkernel/patchlib/property.h"
 #include "tefkernel/patchlib/struct/string.h"
 #include "tefkernel/patchlib/type.h"
+#include "tefkernel/tefstd/vector.h"
+#include "tefkernel/terraria/content/item_manager.h"
 #include "gui/item_slot.h"
 
 #if defined(__ANDROID__)

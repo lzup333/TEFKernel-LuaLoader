@@ -264,7 +264,57 @@ terraria_item_slot_t *find_item_slot(lua_State *L, const char *id,
     return slot;
 }
 
-/// mod.gui.item_slot(id[, context=0[, allow_interact=true]]) -> type, stack, prefix
+/// 自定义物品的稳定标识 "modloader:mod:内部名"，与内核存档的
+/// (loader, mod, name) 三元组一致。runtime_id 会随 Mod 组合和注册
+/// 顺序变化，跨次启动只能靠它找回同一个物品。
+static std::string item_identity_string(const terraria_item_handle_t *h) {
+    std::string identity;
+    if (h->parent_modloader_id)
+        identity += h->parent_modloader_id;
+    identity += ':';
+    if (h->parent_id)
+        identity += h->parent_id;
+    identity += ':';
+    if (h->internal_name)
+        identity += h->internal_name;
+    return identity;
+}
+
+/// 把物品格内自定义物品的稳定标识压栈；原版物品、空格或旧内核压 nil。
+static void push_item_identity(lua_State *L, const int type) {
+    std::string identity;
+    if (type > 0 && terraria_item_manager_get_item) {
+        const terraria_item_handle_t *h = terraria_item_manager_get_item(type);
+        if (h)
+            identity = item_identity_string(h);
+    }
+    if (identity.empty())
+        lua_pushnil(L);
+    else
+        lua_pushlstring(L, identity.data(), identity.size());
+}
+
+/// 按稳定标识查当前会话的 runtime_id；找不到（或旧内核）返回 -1。
+/// 内核没有按名字查物品的公开接口，这里遍历注册表整串精确匹配。
+static int resolve_item_identity(const char *identity) {
+    if (!identity || !*identity || !terraria_item_manager_get_items)
+        return -1;
+    const tefstd_vector_t *items = terraria_item_manager_get_items();
+    if (!items)
+        return -1;
+    const size_t count = tefstd_vector_size(items);
+    for (size_t i = 0; i < count; ++i) {
+        const auto *const *entry = static_cast<const terraria_item_handle_t *const *>(
+                tefstd_vector_at(items, i));
+        if (!entry || !*entry || (*entry)->runtime_id < 0)
+            continue;
+        if (item_identity_string(*entry) == identity)
+            return (*entry)->runtime_id;
+    }
+    return -1;
+}
+
+/// mod.gui.item_slot(id[, context=0[, allow_interact=true]]) -> type, stack, prefix, identity
 int l_gui_item_slot(lua_State *L) {
     const char *id = luaL_checkstring(L, 1);
     const int context = static_cast<int>(luaL_optinteger(L, 2, 0));
@@ -295,7 +345,8 @@ int l_gui_item_slot(lua_State *L) {
     lua_pushinteger(L, type);
     lua_pushinteger(L, stack);
     lua_pushinteger(L, prefix);
-    return 3;
+    push_item_identity(L, type);
+    return 4;
 }
 
 int l_gui_item_slot_size(lua_State *L) {
@@ -304,10 +355,23 @@ int l_gui_item_slot_size(lua_State *L) {
     return 2;
 }
 
-/// mod.gui.set_item_slot(id, type[, stack=1[, prefix=0]]) -> bool
+/// mod.gui.set_item_slot(id, type|identity[, stack=1[, prefix=0]]) -> bool
 int l_gui_set_item_slot(lua_State *L) {
     const char *id = luaL_checkstring(L, 1);
-    const int type = static_cast<int>(luaL_checkinteger(L, 2));
+    int type = 0;
+    if (lua_type(L, 2) == LUA_TSTRING) {
+        /* Mod 物品按稳定标识找回：直接存 runtime_id 的话，换 Mod 组合后
+         * ID 序列变化，格子会悄悄变成另一个物品。 */
+        const char *identity = lua_tostring(L, 2);
+        type = resolve_item_identity(identity);
+        if (type < 0) {
+            LOG_WARN("[gui] set_item_slot: 找不到物品 {}", identity);
+            lua_pushboolean(L, 0);
+            return 1;
+        }
+    } else {
+        type = static_cast<int>(luaL_checkinteger(L, 2));
+    }
     const int stack = static_cast<int>(luaL_optinteger(L, 3, 1));
     const lua_Integer prefix = luaL_optinteger(L, 4, 0);
     luaL_argcheck(L, prefix >= 0 && prefix <= 255, 4, "词缀 ID 必须在 0 到 255 之间");
@@ -317,7 +381,7 @@ int l_gui_set_item_slot(lua_State *L) {
     return 1;
 }
 
-/// mod.gui.get_item_slot(id) -> type, stack, prefix
+/// mod.gui.get_item_slot(id) -> type, stack, prefix, identity
 int l_gui_get_item_slot(lua_State *L) {
     const char *id = luaL_checkstring(L, 1);
     terraria_item_slot_t *slot = find_item_slot(L, id, false);
@@ -327,7 +391,8 @@ int l_gui_get_item_slot(lua_State *L) {
     lua_pushinteger(L, type);
     lua_pushinteger(L, stack);
     lua_pushinteger(L, prefix);
-    return 3;
+    push_item_identity(L, type);
+    return 4;
 }
 
 /// mod.gui.clear_item_slot(id)
