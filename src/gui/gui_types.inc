@@ -788,8 +788,8 @@ void sb_begin() {
                                   void *effect, NullableMat *xform, bool deferred);
         auto fn = reinterpret_cast<FnBegin8>(patchlib_method_get_pointer(g_gfx.m_sb_begin8));
         if (fn) {
-            bool deferred = true;
-            fn(g_sb, 0, nullptr, nullptr, nullptr, nullptr, nullptr, &ident, deferred);
+            // 保留窗口底图与物品格的提交顺序，防止纹理分组把格子插到窗口后面。
+            fn(g_sb, 0, nullptr, nullptr, nullptr, nullptr, nullptr, &ident, false);
             return;
         }
     }
@@ -809,6 +809,9 @@ void sb_begin() {
 #else
         int sort_mode = 0; // SpriteSortMode.Deferred
         unsigned char deferred = 1;
+#if defined(__ANDROID__)
+        deferred = 0;
+#endif
         void *args[2] = {&sort_mode, &deferred};
         patchlib_method_invoke_args(g_gfx.m_sb_begin, g_sb, nullptr, args);
 #endif
