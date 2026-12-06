@@ -53,3 +53,34 @@ local drop = mod.npc.drop_item(23, x, y, 3)
 - `Terraria.NPC` 的实例字段直接写在注册表顶层；未知字段或值类型不符会让注册立即失败。
 - 自然生成只在单人或服务端执行；`spawn.weight` 是进入自定义生成池的相对权重，不是每次刷怪检查的概率。原版全局刷怪速度、数量上限、环境快照和生成位置检查仍由 Terraria 管理。
 - `spawn.biomes` 支持 `forest`、`desert`、`snow`、`jungle`、`ocean`、`mushroom`、`hallow`、`corruption`、`crimson`、`meteor`、`dungeon`；多个深度或时间可用数组。`can_spawn` 返回 `false` 可临时排除该 NPC。
+
+## 城镇 NPC
+
+在 `mod.npc.register` 的注册表里提供 `town`，内核会设置居民、友好和初始无家状态。城镇 NPC 走原版到访和入住流程，`spawn` 的刷怪配置不会用于这些 NPC。手动生成仍可调用 `mod.npc.spawn`。
+
+```lua
+mod.npc.register{
+    name = "village_trader",
+    texture = "village_trader.png",
+    frames = 25, -- 按贴图实际帧数设置
+    width = 18, height = 40, lifeMax = 250, damage = 10, defense = 15,
+    aiStyle = 7,
+    language = { zh = { name = "村庄商人" }, en = { name = "Village Trader" } },
+    town = {
+        dialogue = { "看看今天的新货。", "附近有空房吗？" },
+        shop = {
+            { item = 8, copper = 50 }, -- 火把
+            { item = 28, copper = 300 }, -- 弱效治疗药水
+        },
+        can_move_in = function()
+            local npc = mod.patch.get_type("Terraria", "NPC")
+            local defeated_eye = mod.patch.get_field(npc, "downedBoss1")
+            return mod.patch.get_field_value(defeated_eye, nil, "bool") == true
+        end,
+    },
+}
+```
+
+- `dialogue` 是按顺序循环显示的非空字符串列表。省略时显示 `...`。
+- `shop` 最多 40 项。每项使用原版物品 ID 和 1 到 100,000,000 铜币的基础价格。最终价格由游戏计算。移动端在该居民的对话框内显示「商店」，点击进入原生购买界面。空表或省略时不显示商店入口。
+- `can_move_in()` 在单人世界定期重算城镇 NPC 到访资格时调用。只有返回 `true`、且该类型的居民尚未出现，才会加入原版候选表。原版决定何时生成、住房是否合格，以及没有空房时是否先以无家状态到访。省略回调时，仍可手动生成该居民。

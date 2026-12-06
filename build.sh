@@ -8,8 +8,8 @@
 # 用法：
 #   ./build.sh [平台...] [选项]
 #
-# 平台（默认全部 6 个）：
-#   linux-x64  linux-x86  win-x64  win-x86  android-arm64  android-arm
+# 平台（默认全部 5 个）：
+#   linux-x64  linux-x86  win-x64  win-x86  android-arm64
 #   也可写 all
 #
 # 选项：
@@ -55,7 +55,7 @@ err()  { printf '%s\n' "${RED}$*${R}" >&2; }
 run()  { if [ "$DRY" = 1 ]; then printf '%s\n' "${D}+ $*${R}"; else "$@"; fi; }
 
 # ---------- 参数 ----------
-ALL_PLATFORMS="linux-x64 linux-x86 win-x64 win-x86 android-arm64 android-arm"
+ALL_PLATFORMS="linux-x64 linux-x86 win-x64 win-x86 android-arm64"
 PLATFORMS=()
 BT=Release
 CLEAN=0; JOBS="$(nproc 2>/dev/null || echo 4)"
@@ -81,7 +81,7 @@ while [ $# -gt 0 ]; do
     -n|--dry-run) DRY=1; shift ;;
     -h|--help)    usage; exit 0 ;;
     all)          PLATFORMS+=($ALL_PLATFORMS); shift ;;
-    linux-x64|linux-x86|win-x64|win-x86|android-arm64|android-arm)
+    linux-x64|linux-x86|win-x64|win-x86|android-arm64)
                   PLATFORMS+=("$1"); shift ;;
     -*)           err "未知参数: $1"; usage; exit 2 ;;
     *)            err "未知平台: $1"; usage; exit 2 ;;
@@ -97,7 +97,6 @@ builddir_of() {
     win-x64)       echo build/rel-win-x64 ;;
     win-x86)       echo build/rel-win-x86 ;;
     android-arm64) echo build/rel-android-arm64 ;;
-    android-arm)   echo build/rel-android-arm32 ;;
   esac
 }
 artifact_of() {
@@ -107,7 +106,6 @@ artifact_of() {
     win-x64)       echo libloader.windows.x64.dll ;;
     win-x86)       echo libloader.windows.x86.dll ;;
     android-arm64) echo libloader.android.arm64.so ;;
-    android-arm)   echo libloader.android.arm.so ;;
   esac
 }
 
@@ -147,13 +145,12 @@ build_platform() {
       cmake_configure "$p" "$dir" -DCMAKE_SYSTEM_NAME=Windows -DANDROID_MODE=OFF \
         -DCMAKE_C_COMPILER=i686-w64-mingw32-gcc \
         -DCMAKE_CXX_COMPILER=i686-w64-mingw32-g++ -DTARGET=X86_WIN32 ;;
-    android-arm64|android-arm)
+    android-arm64)
       ndk="$(find_ndk)"
       if [ -z "$ndk" ]; then
         err "跳过 $p：未设置 ANDROID_NDK_HOME（不自动扫描磁盘）"; return 1
       fi
       local abi=arm64-v8a
-      [ "$p" = android-arm ] && abi=armeabi-v7a
       ANDROID_NDK_HOME="$ndk" cmake_configure "$p" "$dir" -DANDROID_MODE=ON \
         -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI="$abi" -DANDROID_NDK="$ndk" ;;

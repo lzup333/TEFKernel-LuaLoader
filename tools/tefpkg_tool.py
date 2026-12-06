@@ -8,7 +8,7 @@ tefpkg 实现不一定一致。这里用 ctypes 直接调用 **TEFKernel 自身�
 tefpkg_* API，产物与内核加载时用的编解码器完全同源。
 
 固定条目 ID（对应 TEFKernel kernel_state.h，内核按 ID 而不是文件名取库）：
-    Android  arm64=1   arm32=2
+    Android  arm64=1   （条目 2 保留给旧包）
     Linux    x64=3     x86=4
     Windows  x64=5     x86=6
 条目 0 为文件列表（file list），7..11 为预留给用户文件的空占位。
@@ -37,7 +37,6 @@ LOADER_TYPE = 1  # TEFPKG_TYPE_LOADER（仅用于文件列表/自检，不影响
 # (system, arch) -> 固定条目 ID
 LOADER_IDS = {
     ("android", "arm64"): 1,
-    ("android", "arm"):   2,
     ("linux", "x64"):     3,
     ("linux", "x86"):     4,
     ("windows", "x64"):   5,
@@ -176,6 +175,8 @@ def cmd_build(a):
     extra = []    # (filename, id)
     for f in files:
         kind = loader_kind(f)
+        if kind and kind[0] == "android" and kind[1] != "arm64":
+            sys.exit(f"错误：Android Loader 仅支持 arm64：{f}")
         eid = LOADER_IDS.get(kind) if kind else None
         if eid is not None:
             loader[eid] = f

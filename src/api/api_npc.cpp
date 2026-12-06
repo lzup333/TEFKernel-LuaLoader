@@ -36,6 +36,11 @@ struct LuaNpcEntry {
     int ai_ref;
     int on_death_ref;
     int can_spawn_ref;
+    int can_move_in_ref = LUA_NOREF;
+    bool town = false;
+    std::vector<std::string> dialogue;
+    std::vector<const char *> dialogue_lines;
+    std::vector<terraria_npc_shop_offer_t> shop;
     std::vector<LuaNpcLoot> loot;
     std::map<int, std::pair<std::string, std::string>> lang; // culture -> {name, bestiary}
     patch_handle_t f_pos;
@@ -279,6 +284,97 @@ static uint32_t read_spawn_mask_value(lua_State *L, int index,
 
 /// mod.npc.register{ ... } -> runtime_id
 /// 保存默认字段/回调/贴图/战利品，交给内核分配 NPC 运行时 ID。
+static bool lua_npc_can_move_in(terraria_npc_handle_t *current) {
+    auto *entry = npc_from_handle(current);
+    if (!call_ctx_alive(entry->L, entry->owner))
+        return false;
+    lua_State *L = entry->L;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, entry->can_move_in_ref);
+    if (pcall_log(L, 0, 1, "mod.npc.town.can_move_in") != LUA_OK)
+        return false;
+    const bool allowed = lua_isboolean(L, -1) && lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    return allowed;
+}
+
+static bool read_town_config(lua_State *L, LuaNpcEntry *entry) {
+    lua_getfield(L, 1, "town");
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        return true;
+    }
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        return false;
+    }
+    entry->town = true;
+    const int town = lua_absindex(L, -1);
+    lua_getfield(L, town, "dialogue");
+    bool valid = lua_isnil(L, -1) || lua_istable(L, -1);
+    if (lua_istable(L, -1)) {
+        const size_t count = lua_rawlen(L, -1);
+        for (size_t i = 1; i <= count && valid; ++i) {
+            lua_rawgeti(L, -1, i);
+            const char *text = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : nullptr;
+            valid = text && *text;
+            if (valid)
+                entry->dialogue.emplace_back(text);
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, town, "shop");
+    valid = valid && (lua_isnil(L, -1) || lua_istable(L, -1));
+    if (valid && lua_istable(L, -1)) {
+        const size_t count = lua_rawlen(L, -1);
+        valid = count <= 40;
+        for (size_t i = 1; i <= count && valid; ++i) {
+            lua_rawgeti(L, -1, i);
+            if (lua_istable(L, -1)) {
+                lua_getfield(L, -1, "item");
+                const lua_Integer item = lua_tointeger(L, -1);
+                valid = lua_isinteger(L, -1) && item > 0 && item <= 32767;
+                lua_pop(L, 1);
+                lua_getfield(L, -1, "copper");
+                const lua_Integer copper = lua_tointeger(L, -1);
+                valid = valid && lua_isinteger(L, -1) && copper > 0 && copper <= 100000000;
+                lua_pop(L, 1);
+                if (valid)
+                    entry->shop.push_back({static_cast<int>(item), static_cast<int>(copper)});
+            } else {
+                valid = false;
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, town, "can_move_in");
+    valid = valid && (lua_isnil(L, -1) || lua_isfunction(L, -1));
+    if (valid && lua_isfunction(L, -1))
+        entry->can_move_in_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+        lua_pop(L, 1);
+    lua_pop(L, 1);
+    return valid;
+}
+
+static bool configure_town(LuaNpcEntry *entry) {
+    if (!entry->town)
+        return true;
+    if (!terraria_npc_manager_configure_town)
+        return false;
+    for (const auto &line : entry->dialogue)
+        entry->dialogue_lines.push_back(line.c_str());
+    const terraria_npc_town_config_t config{
+        entry->dialogue_lines.data(), entry->dialogue_lines.size(),
+        entry->shop.data(), entry->shop.size(),
+        entry->can_move_in_ref != LUA_NOREF ? lua_npc_can_move_in : nullptr,
+    };
+    return terraria_npc_manager_configure_town(&entry->npc, &config);
+}
+
 static int l_npc_register(lua_State *L) {
     luaL_checktype(L, 1, LUA_TTABLE);
     lua_mod_handle_t *handle = get_handle(L);
@@ -368,7 +464,7 @@ static int l_npc_register(lua_State *L) {
 
     static const char *const metadata[] = {
         "name", "texture", "boss_head", "frames", "hit_sound", "death_sound",
-        "ai", "vanilla_ai", "language", "loot", "on_death", "on_kill", "spawn",
+        "ai", "vanilla_ai", "language", "loot", "on_death", "on_kill", "spawn", "town",
     };
     read_flat_content_fields(L, 1, "NPC", "mod.npc.register",
                              npc_name.c_str(), metadata,
@@ -555,7 +651,12 @@ static int l_npc_register(lua_State *L) {
     e->f_height = patchlib_type_get_field(npc_cls, "height");
     /* class 常驻：桌面端 field 句柄依附它 */
 
-    if (!terraria_npc_manager_register_npc(&e->npc)) {
+    const bool valid_town = read_town_config(L, e);
+    const bool registered = valid_town && terraria_npc_manager_register_npc(&e->npc);
+    if (!registered || !configure_town(e)) {
+        if (registered)
+            terraria_npc_manager_unregister_npc(&e->npc);
+        luaL_unref(L, LUA_REGISTRYINDEX, e->can_move_in_ref);
         LOG_ERROR("[mod.npc] {}: 注册失败", npc_name);
         if (e->ai_ref != LUA_NOREF)
             luaL_unref(L, LUA_REGISTRYINDEX, e->ai_ref);
@@ -666,6 +767,7 @@ void unregister_npcs(lua_mod_handle_t *handle) {
                 luaL_unref(handle->L, LUA_REGISTRYINDEX, e->on_death_ref);
             if (e->can_spawn_ref != LUA_NOREF)
                 luaL_unref(handle->L, LUA_REGISTRYINDEX, e->can_spawn_ref);
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->can_move_in_ref);
             unref_default_values(handle->L, e->defaults);
         }
         patchlib_free(e->f_pos);

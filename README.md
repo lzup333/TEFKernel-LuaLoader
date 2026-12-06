@@ -109,7 +109,7 @@ return { init = setup }
 
 ## 平台与构建
 
-支持 **Android arm64 / arm、Linux x64 / x86、Windows x64 / x86**。Lua 与 spdlog 已内置。
+支持 **Android arm64、Linux x64 / x86、Windows x64 / x86**。Lua 与 spdlog 已内置。
 
 ```bash
 # 本地

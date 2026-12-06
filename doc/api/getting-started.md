@@ -152,7 +152,7 @@ return lifecycle
   "minGameVersion": "1.4.5.8",
   "maxGameVersion": "1.4.6",
   "support": {
-    "android": { "arm64": true, "arm": true, "x64": false, "x86": false },
+    "android": { "arm64": true, "arm": false, "x64": false, "x86": false },
     "windows": { "arm64": false, "arm": false, "x64": true, "x86": true },
     "linux": { "arm64": false, "arm": false, "x64": true, "x86": true }
   },

@@ -150,26 +150,6 @@
         "CMAKE_BUILD_TYPE": "Release",
         "ANDROID_ABI": "arm64-v8a"
       }
-    },
-    {
-      "name": "android-arm32-debug",
-      "inherits": "base-android",
-      "displayName": "Android ARM32 Debug",
-      "description": "Build for Android ARM32 using NDK Clang - Debug",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "ANDROID_ABI": "armeabi-v7a"
-      }
-    },
-    {
-      "name": "android-arm32-release",
-      "inherits": "base-android",
-      "displayName": "Android ARM32 Release",
-      "description": "Build for Android ARM32 using NDK Clang - Release",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "ANDROID_ABI": "armeabi-v7a"
-      }
     }
   ],
   "buildPresets": [
@@ -212,14 +192,6 @@
     {
       "name": "android-arm64-release",
       "configurePreset": "android-arm64-release"
-    },
-    {
-      "name": "android-arm32-debug",
-      "configurePreset": "android-arm32-debug"
-    },
-    {
-      "name": "android-arm32-release",
-      "configurePreset": "android-arm32-release"
     }
   ]
 }

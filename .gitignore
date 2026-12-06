@@ -29,6 +29,7 @@ libtefkernel.*.so
 # 临时/测试文件
 *__pycache__*
 *testmods*
+test
 
 # IDE
 .idea

@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.28.3)
 project(LuaLoader)
 
+if(ANDROID AND NOT ANDROID_ABI STREQUAL "arm64-v8a")
+    message(FATAL_ERROR "Android 仅支持 arm64-v8a")
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
