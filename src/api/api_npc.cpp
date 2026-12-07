@@ -50,6 +50,10 @@ struct LuaNpcEntry {
     std::vector<unsigned char> tex_pixels;
     int tex_w, tex_h;
     bool tex_tried;
+    std::string town_head_path;
+    std::vector<unsigned char> town_head_pixels;
+    int town_head_w = 0, town_head_h = 0;
+    bool town_head_tried = false;
     std::string boss_head_path;
     std::vector<unsigned char> boss_head_pixels;
     int boss_head_w, boss_head_h;
@@ -178,6 +182,13 @@ static patch_handle_t lua_npc_get_boss_head(terraria_npc_handle_t *current) {
                                          e->boss_head_tried, "[mod.npc] Boss 头像");
 }
 
+static patch_handle_t lua_npc_get_town_head(terraria_npc_handle_t *current) {
+    auto *entry = npc_from_handle(current);
+    return create_texture_asset_from_png(entry->town_head_path, entry->town_head_pixels,
+                                         entry->town_head_w, entry->town_head_h,
+                                         entry->town_head_tried, "[mod.npc] 城镇头像");
+}
+
 static void rebuild_npc_language_cache() {
     g_lua_npc_lang.clear();
     using EntryList = std::vector<std::pair<std::string, std::string>>;
@@ -297,7 +308,7 @@ static bool lua_npc_can_move_in(terraria_npc_handle_t *current) {
     return allowed;
 }
 
-static bool read_town_config(lua_State *L, LuaNpcEntry *entry) {
+static bool read_town_config(lua_State *L, LuaNpcEntry *entry, const lua_mod_handle_t *owner) {
     lua_getfield(L, 1, "town");
     if (lua_isnil(L, -1)) {
         lua_pop(L, 1);
@@ -309,8 +320,18 @@ static bool read_town_config(lua_State *L, LuaNpcEntry *entry) {
     }
     entry->town = true;
     const int town = lua_absindex(L, -1);
+    lua_getfield(L, town, "head");
+    bool valid = lua_isnil(L, -1) || lua_type(L, -1) == LUA_TSTRING;
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        const char *path = lua_tostring(L, -1);
+        entry->town_head_path = resolve_item_image(owner->private_dir, owner->mod_dir, path);
+        if (entry->town_head_path.empty())
+            LOG_WARN("[mod.npc] {}: 未找到城镇头像贴图 {}", entry->name, path);
+    }
+    lua_pop(L, 1);
+
     lua_getfield(L, town, "dialogue");
-    bool valid = lua_isnil(L, -1) || lua_istable(L, -1);
+    valid = valid && (lua_isnil(L, -1) || lua_istable(L, -1));
     if (lua_istable(L, -1)) {
         const size_t count = lua_rawlen(L, -1);
         for (size_t i = 1; i <= count && valid; ++i) {
@@ -372,7 +393,12 @@ static bool configure_town(LuaNpcEntry *entry) {
         entry->shop.data(), entry->shop.size(),
         entry->can_move_in_ref != LUA_NOREF ? lua_npc_can_move_in : nullptr,
     };
-    return terraria_npc_manager_configure_town(&entry->npc, &config);
+    if (!terraria_npc_manager_configure_town(&entry->npc, &config))
+        return false;
+    if (entry->town_head_path.empty())
+        return true;
+    return terraria_npc_manager_configure_town_head &&
+           terraria_npc_manager_configure_town_head(&entry->npc, lua_npc_get_town_head);
 }
 
 static int l_npc_register(lua_State *L) {
@@ -651,7 +677,7 @@ static int l_npc_register(lua_State *L) {
     e->f_height = patchlib_type_get_field(npc_cls, "height");
     /* class 常驻：桌面端 field 句柄依附它 */
 
-    const bool valid_town = read_town_config(L, e);
+    const bool valid_town = read_town_config(L, e, handle);
     const bool registered = valid_town && terraria_npc_manager_register_npc(&e->npc);
     if (!registered || !configure_town(e)) {
         if (registered)
