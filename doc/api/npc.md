@@ -16,6 +16,7 @@ mod.npc.register{
     knockBackResist = 0.5,
     boss = false,                    -- true：Boss 血条 + 小地图图标
     vanilla_ai = false,              -- true：原版 AI 先跑，再调 ai
+    auto_facing = false,             -- true：内核自动把 spriteDirection 同步为 direction
     ai = function(npc) end,          -- 定义后跳过原版 NPC.AI()，位移/重力自己做
     loot = {                         -- 死亡时自动掉落（支持原版 id / 本 Mod 自定义物品名）
         { id = 23, count = 3 },
@@ -50,6 +51,9 @@ local drop = mod.npc.drop_item(23, x, y, 3)
 - `language` 会同时注入 `Lang.GetNPCName` 与怪物图鉴简介（`bestiary` / `flavor` / `description` 字段）；
 - `loot` 在 NPC 死亡时按尸体中心掉落，支持 `id`/`item`/`name`、`count`/`stack`/`min`/`max`、`chance`（`0..1`）或 `chance_numerator`/`chance_denominator`；`on_death`（`on_kill`）先执行；
 - `boss = true` 时内核会自动补 `NPCID.Sets.BossHeadTextures`，Boss 血条与小地图图标随即可用。
+- 朝向：原版 `NPC.FindFrame()` 里所有帧动画/翻转分支都是按原版 type 硬编码的 `switch`，自定义 type 匹配不到任何 case。
+  - `aiStyle = 7` 的城镇 NPC：内核自动补齐通用分支（落地翻转 `spriteDirection`、待机 0 号帧、走路 2 号帧起循环），无需声明；攻击/坐姿/聊天帧暂走待机。
+  - 其他自定义 NPC：原版 AI（如史莱姆）自带翻转的仍由原版处理；使用自定义 `ai` 时可声明 `auto_facing = true`，内核会在每帧 `FindFrame` 后自动把 `spriteDirection` 同步为 `direction`，帧动画仍需自行处理。
 - `Terraria.NPC` 的实例字段直接写在注册表顶层；未知字段或值类型不符会让注册立即失败。
 - 自然生成只在单人或服务端执行；`spawn.weight` 是进入自定义生成池的相对权重，不是每次刷怪检查的概率。原版全局刷怪速度、数量上限、环境快照和生成位置检查仍由 Terraria 管理。
 - `spawn.biomes` 支持 `forest`、`desert`、`snow`、`jungle`、`ocean`、`mushroom`、`hallow`、`corruption`、`crimson`、`meteor`、`dungeon`；多个深度或时间可用数组。`can_spawn` 返回 `false` 可临时排除该 NPC。

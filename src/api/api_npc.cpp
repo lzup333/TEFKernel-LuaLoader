@@ -441,6 +441,12 @@ static int l_npc_register(lua_State *L) {
     const bool vanilla_ai = lua_toboolean(L, -1) != 0;
     lua_pop(L, 1);
 
+    // auto_facing：true = 内核自动把 spriteDirection 同步为 direction
+    // （aiStyle == 7 的城镇 NPC 无需声明，内核恒自动处理）
+    lua_getfield(L, 1, "auto_facing");
+    e->npc.auto_facing = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+
     lua_getfield(L, 1, "spawn");
     if (lua_istable(L, -1)) {
         lua_getfield(L, -1, "weight");
@@ -490,7 +496,8 @@ static int l_npc_register(lua_State *L) {
 
     static const char *const metadata[] = {
         "name", "texture", "boss_head", "frames", "hit_sound", "death_sound",
-        "ai", "vanilla_ai", "language", "loot", "on_death", "on_kill", "spawn", "town",
+        "ai", "vanilla_ai", "auto_facing", "language", "loot", "on_death",
+        "on_kill", "spawn", "town",
     };
     read_flat_content_fields(L, 1, "NPC", "mod.npc.register",
                              npc_name.c_str(), metadata,
