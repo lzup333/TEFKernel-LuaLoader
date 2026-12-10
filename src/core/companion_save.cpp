@@ -3,6 +3,7 @@
 #include "core.hpp"
 #include "json.hpp"
 #include "logger.hpp"
+#include "managed_cstr.hpp"
 #include "patchlib/field.h"
 #include "patchlib/method.h"
 #include "patchlib/struct/string.h"
@@ -15,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -280,10 +282,9 @@ fs::path companion_path(patch_handle_t file, const char *extension) {
     patch_handle_t value = nullptr;
     if (!patchlib_method_invoke_args(path_getter, file, &value, nullptr) || !value)
         return {};
-    char *raw = patchlib_string_cstr(value);
+    std::unique_ptr<char, decltype(&free_managed_cstr)> raw(patchlib_string_cstr(value), free_managed_cstr);
     patchlib_free(value);
-    std::string name = raw ? raw : "";
-    std::free(raw);
+    std::string name = raw ? raw.get() : "";
     auto path = fs::u8path(name);
     std::error_code ec;
     if (path.extension() != extension || !fs::is_regular_file(path, ec))

@@ -41,6 +41,8 @@ struct LuaNpcEntry {
     std::vector<std::string> dialogue;
     std::vector<const char *> dialogue_lines;
     std::vector<terraria_npc_shop_offer_t> shop;
+    bool has_attack = false;
+    terraria_npc_town_attack_t attack{};
     std::vector<LuaNpcLoot> loot;
     std::map<int, std::pair<std::string, std::string>> lang; // culture -> {name, bestiary}
     patch_handle_t f_pos;
@@ -377,7 +379,40 @@ static bool read_town_config(lua_State *L, LuaNpcEntry *entry, const lua_mod_han
         entry->can_move_in_ref = luaL_ref(L, LUA_REGISTRYINDEX);
     else
         lua_pop(L, 1);
-    lua_pop(L, 1);
+
+    /* town.attack：敌怪靠近时主动近战（可选）。
+     * damage/knockback/chance/time/frames 均可省略走默认值。 */
+    lua_getfield(L, town, "attack");
+    valid = valid && (lua_isnil(L, -1) || lua_istable(L, -1));
+    if (valid && lua_istable(L, -1)) {
+        const int attack = lua_absindex(L, -1);
+        auto read_int = [&](const char *key, lua_Integer def) {
+            lua_getfield(L, attack, key);
+            const lua_Integer value =
+                    lua_isinteger(L, -1) ? lua_tointeger(L, -1) : def;
+            lua_pop(L, 1);
+            return value;
+        };
+        auto read_num = [&](const char *key, lua_Number def) {
+            lua_getfield(L, attack, key);
+            const lua_Number value =
+                    lua_type(L, -1) == LUA_TNUMBER ? lua_tonumber(L, -1) : def;
+            lua_pop(L, 1);
+            return value;
+        };
+        entry->attack.damage = static_cast<int>(read_int("damage", 15));
+        entry->attack.knockback = static_cast<float>(read_num("knockback", 3.0));
+        entry->attack.average_chance =
+                static_cast<int>(read_int("chance", 300));
+        entry->attack.attack_time = static_cast<int>(read_int("time", 30));
+        entry->attack.frame_count = static_cast<int>(read_int("frames", 4));
+        valid = entry->attack.damage > 0 && entry->attack.knockback >= 0 &&
+                entry->attack.average_chance > 0 &&
+                entry->attack.attack_time > 0 && entry->attack.frame_count >= 0;
+        if (valid)
+            entry->has_attack = true;
+    }
+    lua_pop(L, 2); // attack and town
     return valid;
 }
 
@@ -392,6 +427,7 @@ static bool configure_town(LuaNpcEntry *entry) {
         entry->dialogue_lines.data(), entry->dialogue_lines.size(),
         entry->shop.data(), entry->shop.size(),
         entry->can_move_in_ref != LUA_NOREF ? lua_npc_can_move_in : nullptr,
+        entry->has_attack, entry->attack,
     };
     if (!terraria_npc_manager_configure_town(&entry->npc, &config))
         return false;

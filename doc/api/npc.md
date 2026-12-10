@@ -52,7 +52,7 @@ local drop = mod.npc.drop_item(23, x, y, 3)
 - `loot` 在 NPC 死亡时按尸体中心掉落，支持 `id`/`item`/`name`、`count`/`stack`/`min`/`max`、`chance`（`0..1`）或 `chance_numerator`/`chance_denominator`；`on_death`（`on_kill`）先执行；
 - `boss = true` 时内核会自动补 `NPCID.Sets.BossHeadTextures`，Boss 血条与小地图图标随即可用。
 - 朝向：原版 `NPC.FindFrame()` 里所有帧动画/翻转分支都是按原版 type 硬编码的 `switch`，自定义 type 匹配不到任何 case。
-  - `aiStyle = 7` 的城镇 NPC：内核自动补齐通用分支（落地翻转 `spriteDirection`、待机 0 号帧、走路 2 号帧起循环），无需声明；攻击/坐姿/聊天帧暂走待机。
+  - `aiStyle = 7` 的城镇 NPC：内核自动补齐通用分支（落地翻转 `spriteDirection`、待机 0 号帧、走路 2 号帧起循环），无需声明；近战挥击（`ai[0]=15`）按 `NPCID.Sets.AttackTime`/`AttackFrameCount` 进度播攻击帧，与玩家聊天（`ai[0]=3/4`）按原版时间轴播手势帧；坐姿原版对通用类型本就不改帧，表现一致。聊天时的表情气泡暂不生成。
   - 其他自定义 NPC：原版 AI（如史莱姆）自带翻转的仍由原版处理；使用自定义 `ai` 时可声明 `auto_facing = true`，内核会在每帧 `FindFrame` 后自动把 `spriteDirection` 同步为 `direction`，帧动画仍需自行处理。
 - `Terraria.NPC` 的实例字段直接写在注册表顶层；未知字段或值类型不符会让注册立即失败。
 - 自然生成只在单人或服务端执行；`spawn.weight` 是进入自定义生成池的相对权重，不是每次刷怪检查的概率。原版全局刷怪速度、数量上限、环境快照和生成位置检查仍由 Terraria 管理。
@@ -76,6 +76,14 @@ mod.npc.register{
         shop = {
             { item = 8, copper = 50 }, -- 火把
             { item = 28, copper = 300 }, -- 弱效治疗药水
+        },
+        -- 可选：敌怪靠近时主动近战（省略则不攻击）
+        attack = {
+            damage = 15,      -- 挥击基础伤害
+            knockback = 4,    -- 击退
+            chance = 300,     -- 触发密度：越大越懒（原版商人 300）
+            time = 30,        -- 单次挥击帧数
+            frames = 4,       -- 贴图攻击帧数（帧表尾部，>=4 才播攻击帧）
         },
         can_move_in = function()
             local npc = mod.patch.get_type("Terraria", "NPC")
