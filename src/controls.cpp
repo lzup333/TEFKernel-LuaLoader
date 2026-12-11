@@ -108,6 +108,7 @@ void invoke_callback(ControlCallback *cb, int ref) {
     if (!cb || !cb->L || ref == LUA_NOREF) return;
     if (!cb->handle || cb->handle->L != cb->L) return; // Mod 已卸载
     lua_State *L = cb->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
     lua_pushlstring(L, cb->id.data(), cb->id.size());
     if (lua_pcall(L, 1, 0, 0) != LUA_OK) {

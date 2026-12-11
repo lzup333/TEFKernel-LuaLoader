@@ -104,6 +104,10 @@ static bool hook_prefix_dispatch(void *user, patch_handle_t instance, void **arg
         return false;
 
     lua_State *L = s->L;
+    lualoader::StateLock state_lock(L);
+    // 等锁期间钩子可能已被卸载（s->L 置空）或状态机已关闭
+    if (s->L != L)
+        return false;
     // 诊断信息：panic 时能知道是哪个槽位、哪个阶段出错。
     g_active_hook_slot.store(s->id, std::memory_order_relaxed);
     g_active_hook_phase.store(1, std::memory_order_relaxed);
@@ -150,6 +154,9 @@ static void hook_postfix_dispatch(void *user, patch_handle_t instance, void **ar
         return;
 
     lua_State *L = s->L;
+    lualoader::StateLock state_lock(L);
+    if (s->L != L)
+        return;
     g_active_hook_slot.store(s->id, std::memory_order_relaxed);
     g_active_hook_phase.store(2, std::memory_order_relaxed);
     const int base = lua_gettop(L);

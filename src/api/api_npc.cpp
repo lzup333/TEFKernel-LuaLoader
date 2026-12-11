@@ -109,6 +109,7 @@ static void lua_npc_ai(terraria_npc_handle_t *current, patch_handle_t inst) {
     if (!e || !inst || e->ai_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return;
     lua_State *L = e->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, e->ai_ref);
     push_handle(L, inst);
     pcall_log(L, 1, 0, "mod.npc.ai");
@@ -119,6 +120,7 @@ static bool lua_npc_can_spawn(terraria_npc_handle_t *current, patch_handle_t pla
     if (!e || e->can_spawn_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return true;
     lua_State *L = e->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, e->can_spawn_ref);
     push_handle(L, player);
     if (!pcall_log(L, 1, 1, "mod.npc.spawn.can_spawn"))
@@ -136,6 +138,7 @@ static void lua_npc_on_death(terraria_npc_handle_t *current, patch_handle_t inst
 
     if (e->on_death_ref != LUA_NOREF && call_ctx_alive(e->L, e->owner)) {
         lua_State *L = e->L;
+        lualoader::StateLock state_lock(L);
         lua_rawgeti(L, LUA_REGISTRYINDEX, e->on_death_ref);
         push_handle(L, inst);
         pcall_log(L, 1, 0, "mod.npc.on_death");
@@ -302,6 +305,7 @@ static bool lua_npc_can_move_in(terraria_npc_handle_t *current) {
     if (!call_ctx_alive(entry->L, entry->owner))
         return false;
     lua_State *L = entry->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, entry->can_move_in_ref);
     if (pcall_log(L, 0, 1, "mod.npc.town.can_move_in") != LUA_OK)
         return false;

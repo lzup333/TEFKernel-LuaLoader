@@ -8,6 +8,7 @@
 #pragma once
 
 #include "lua_api.hpp"
+#include "lua_state_lock.hpp"
 
 #include <cctype>
 #include <cstdint>

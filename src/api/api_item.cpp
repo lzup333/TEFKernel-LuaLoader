@@ -130,6 +130,10 @@ static void lua_item_ensure_equip_texture(LuaItemEntry *e) {
      * 悬空指针，表现正是“贴图看不见”。这里必须先建 GC 强引用。 */
 #if defined(__ANDROID__)
     void *asset_root = patchlib_object_root(asset);
+    if (!asset_root) {
+        patchlib_free(asset);
+        return;
+    }
 #else
     void *asset_root = nullptr;
 #endif
@@ -221,6 +225,7 @@ static void lua_item_use(terraria_item_handle_t *current, patch_handle_t player,
     if (!e || e->use_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return;
     lua_State *L = e->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, e->use_ref);
     push_handle(L, player);
     push_handle(L, item);
@@ -234,6 +239,7 @@ static bool lua_item_can_use(terraria_item_handle_t *current, const patch_handle
     if (!e || e->can_use_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return true;
     lua_State *L = e->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, e->can_use_ref);
     push_handle(L, player);
     push_handle(L, item);
@@ -877,6 +883,7 @@ static int l_item_register(lua_State *L) {
         unref_default_values(L, e->defaults);
         if (patchlib_is_valid(e->f_shoot)) patchlib_free(e->f_shoot);
         if (patchlib_is_valid(e->f_create_tile)) patchlib_free(e->f_create_tile);
+        if (patchlib_is_valid(e->f_equip_slot)) patchlib_free(e->f_equip_slot);
         if (patchlib_is_valid(e->use_sound))
             patchlib_free(e->use_sound);
         delete e;
@@ -952,6 +959,16 @@ void unregister_items(lua_mod_handle_t *handle) {
             if (patchlib_is_valid(e->f_shoot)) patchlib_free(e->f_shoot);
             if (patchlib_is_valid(e->f_create_tile)) patchlib_free(e->f_create_tile);
         }
+        if (patchlib_is_valid(e->equip_asset)) {
+            if (terraria_item_manager_cancel_accessory_texture)
+                terraria_item_manager_cancel_accessory_texture(e->equip_asset);
+#if defined(__ANDROID__)
+            if (e->equip_asset_root)
+                patchlib_object_unroot(e->equip_asset_root);
+#endif
+            patchlib_free(e->equip_asset);
+        }
+        if (patchlib_is_valid(e->f_equip_slot)) patchlib_free(e->f_equip_slot);
         if (patchlib_is_valid(e->use_sound))
             patchlib_free(e->use_sound);
         delete e;

@@ -24,6 +24,7 @@
 
 #include "lua_engine.hpp"
 #include "lua_api.hpp"
+#include "lua_state_lock.hpp"
 
 #include <filesystem>
 #include <optional>
@@ -81,6 +82,7 @@ static void configure_package(lua_State *L, const std::string &mod_dir) {
 
 /// 执行入口文件，并把它唯一的返回值留在栈顶。
 static bool run_entry(lua_State *L, const std::string &path, std::string &err) {
+    lualoader::StateLock state_lock(L);
     if (luaL_loadfile(L, path.c_str()) != LUA_OK) {
         const char *msg = lua_tostring(L, -1);
         err = msg ? msg : "failed to load lua file";
@@ -105,6 +107,7 @@ static void protected_call(lua_State *L, const int ref, const char *what,
                            std::optional<bool> server_character = std::nullopt) {
     if (ref == LUA_NOREF)
         return;
+    lualoader::StateLock state_lock(L);
     const int base = lua_gettop(L);
     lua_pushcfunction(L, traceback);
     lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
@@ -214,6 +217,7 @@ bool load(lua_mod_handle_t *handle, const std::string &config_path, const std::s
         return false;
     }
     handle->L = L;
+    lualoader::install_state_lock(L);
 
     // 3) 标准库 + package.path（不再注入 Mod 原生库目录）。
     open_all_libs(L);
@@ -291,6 +295,9 @@ void call_on_server_leave(lua_mod_handle_t *handle) {
 }
 
 void uninstall_hooks(lua_mod_handle_t *handle) {
+    if (!handle)
+        return;
+    lualoader::StateLock state_lock(handle->L);
     lua_api::uninstall_all_hooks(handle);
 }
 
@@ -306,6 +313,25 @@ void uninstall_hooks(lua_mod_handle_t *handle) {
 void close(lua_mod_handle_t *handle) {
     if (!handle)
         return;
+
+    // 关闭期间独占状态机：先取锁，收尾完成后再解锁。
+    // 不用 StateLock 的原因：它析构时才 unlock，而这里还要销毁锁本身。
+    lua_State *L = handle->L;
+    lualoader::StateLockSlot *lock_slot = L ? lualoader::state_lock_slot(L) : nullptr;
+    struct CloseGuard {
+        lualoader::StateLockSlot *slot;
+        explicit CloseGuard(lualoader::StateLockSlot *s) : slot(s) {
+            if (slot)
+                slot->mutex.lock();
+        }
+        ~CloseGuard() {
+            // 只解锁不 delete：可能还有别的线程正阻塞在这把锁上，
+            // 释放掉会让它们在 unlock 时踩已释放内存（与 hook slot 的处理一致）。
+            if (slot)
+                slot->mutex.unlock();
+        }
+    } close_guard(lock_slot);
+
     // 1) 卸载钩子（同时释放全局 hook slot）。
     lua_api::uninstall_all_hooks(handle);
     // 2) 注销各类注册回调，避免 C++ 侧继续调用已销毁的 Lua 函数。
@@ -316,13 +342,15 @@ void close(lua_mod_handle_t *handle) {
     lua_api::unregister_tiles(handle);
     lua_api::unregister_recipes(handle);
     // 3) 关状态机；原生库句柄由 Lua 自己管理并在这里一并释放。
-    if (handle->L) {
+    if (L) {
 #if defined(__ANDROID__)
         controls::unregister_owner(handle);
 #else
         keybind::unregister_owner(handle);
 #endif
-        lua_close(handle->L);
+        // 先摘掉锁指针：之后任何 StateLock 都不会再拿到这块即将释放的内存
+        lualoader::state_lock_slot(L) = nullptr;
+        lua_close(L);
         handle->L = nullptr;
     }
     // 4) 清掉注册表引用/网络回调，避免悬垂。

@@ -2,6 +2,7 @@
 
 #include "core.hpp"
 #include "json.hpp"
+#include "lua_state_lock.hpp"
 #include "logger.hpp"
 #include "managed_cstr.hpp"
 #include "patchlib/field.h"
@@ -248,6 +249,7 @@ void dispatch(Event event, const fs::path &path) {
         if (!mod->L || ref == LUA_NOREF)
             continue;
         auto *L = mod->L;
+        lualoader::StateLock state_lock(L);
         Session session{L, saving, mods.contains(id) ? mods[id] : Json{}, Json{}};
         const int top = lua_gettop(L);
         lua_rawgeti(L, LUA_REGISTRYINDEX, ref);

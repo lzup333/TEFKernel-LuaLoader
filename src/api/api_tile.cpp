@@ -295,6 +295,7 @@ static bool lua_tile_get_drop(terraria_tile_handle_t *current, int x, int y,
         return false;
 
     lua_State *L = e->L;
+    lualoader::StateLock state_lock(L);
     const int base_top = lua_gettop(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, e->on_drop_ref);
     lua_pushinteger(L, x);

@@ -10,6 +10,7 @@
  */
 
 #include "keybind.hpp"
+#include "lua_state_lock.hpp"
 #include "logger.hpp"
 
 #include <cstring>
@@ -64,6 +65,7 @@ void invoke_callback(Binding *binding, int ref) {
         return;
 
     lua_State *L = binding->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
     lua_pushstring(L, binding->id.c_str());
     if (lua_pcall(L, 1, 0, 0) != LUA_OK) {

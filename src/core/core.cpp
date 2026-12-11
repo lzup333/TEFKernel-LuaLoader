@@ -27,6 +27,7 @@
 #include "core.hpp"
 #include "companion_save.hpp"
 #include "lua_api.hpp"
+#include "lua_state_lock.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -359,6 +360,7 @@ static void on_mod_message(const char *mod_id, const char *channel, const uint8_
         return; // 该频道没注册回调，忽略
 
     lua_State *L = h->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, cb->second);
     lua_pushlstring(L, reinterpret_cast<const char *>(data), (size_t)len);
     lua_pushinteger(L, player);

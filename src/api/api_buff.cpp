@@ -55,6 +55,7 @@ static void lua_buff_apply(terraria_buff_handle_t *current, patch_handle_t playe
     if (!e || e->apply_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return;
     lua_State *L = e->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, e->apply_ref);
     push_handle(L, player);
     lua_pushinteger(L, time);
@@ -67,6 +68,7 @@ static void lua_buff_update(terraria_buff_handle_t *current, patch_handle_t play
     if (!e || e->update_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return;
     lua_State *L = e->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, e->update_ref);
     push_handle(L, player);
     lua_pushinteger(L, buff_index);

@@ -57,6 +57,7 @@ static void lua_projectile_ai(terraria_projectile_handle_t *current, const patch
     if (!e || !inst || e->ai_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return;
     lua_State *L = e->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, e->ai_ref);
     push_handle(L, inst);
     pcall_log(L, 1, 0, "mod.projectile.ai");
@@ -68,6 +69,7 @@ static void lua_projectile_on_kill(terraria_projectile_handle_t *current, const 
     if (!e || !inst || e->on_kill_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return;
     lua_State *L = e->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, e->on_kill_ref);
     push_handle(L, inst);
     pcall_log(L, 1, 0, "mod.projectile.on_kill");
@@ -81,6 +83,7 @@ static void lua_projectile_hit_npc(terraria_projectile_handle_t *current, const 
     if (!e || !inst || e->hit_npc_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return;
     lua_State *L = e->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, e->hit_npc_ref);
     push_handle(L, inst);
     push_handle(L, npc);
@@ -98,6 +101,7 @@ static void lua_projectile_hit_player(terraria_projectile_handle_t *current, con
     if (!e || !inst || e->hit_player_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return;
     lua_State *L = e->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, e->hit_player_ref);
     push_handle(L, inst);
     push_handle(L, player);
@@ -115,6 +119,7 @@ static void lua_projectile_tile_collide(terraria_projectile_handle_t *current, c
     if (!e || !inst || e->tile_collide_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return;
     lua_State *L = e->L;
+    lualoader::StateLock state_lock(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, e->tile_collide_ref);
     push_handle(L, inst);
     lua_pushnumber(L, old_vx);
