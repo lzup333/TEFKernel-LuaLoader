@@ -29,6 +29,7 @@ struct LuaBuffEntry {
     lua_mod_handle_t *owner;
     lua_State *L;
     std::string name;
+    std::string group;
     int apply_ref;
     int update_ref;
     std::string texture_path;
@@ -49,8 +50,9 @@ static LuaBuffEntry *buff_from_handle(terraria_buff_handle_t *h) {
     return reinterpret_cast<LuaBuffEntry *>(h);
 }
 
-/// Buff 生效回调：Lua 收到 (player, time)。
-static void lua_buff_apply(terraria_buff_handle_t *current, patch_handle_t player, int time) {
+/// Buff 生效回调：Lua 收到 (player, time, source)。
+static void lua_buff_apply(terraria_buff_handle_t *current, patch_handle_t player, int time,
+                           patch_handle_t source) {
     LuaBuffEntry *e = buff_from_handle(current);
     if (!e || e->apply_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return;
@@ -59,7 +61,8 @@ static void lua_buff_apply(terraria_buff_handle_t *current, patch_handle_t playe
     lua_rawgeti(L, LUA_REGISTRYINDEX, e->apply_ref);
     push_handle(L, player);
     lua_pushinteger(L, time);
-    pcall_log(L, 2, 0, "mod.buff.apply");
+    push_handle(L, source);
+    pcall_log(L, 3, 0, "mod.buff.apply");
 }
 
 /// Buff 每帧回调：Lua 收到 (player, buff_index)。
@@ -286,7 +289,8 @@ static int l_buff_register(lua_State *L) {
 
     static const char *const allowed[] = {
         "name", "texture", "debuff", "no_time", "pvp", "light_pet",
-        "vanity_pet", "apply", "update", "language",
+        "vanity_pet", "persist_on_death", "priority", "group",
+        "apply", "update", "language",
     };
     validate_content_keys(L, 1, "mod.buff.register", buff_name.c_str(), allowed,
                           sizeof(allowed) / sizeof(allowed[0]));
@@ -322,6 +326,21 @@ static int l_buff_register(lua_State *L) {
     lua_getfield(L, 1, "vanity_pet");
     e->buff.vanity_pet = lua_toboolean(L, -1) != 0;
     lua_pop(L, 1);
+
+    lua_getfield(L, 1, "persist_on_death");
+    e->buff.persist_on_death = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+
+    lua_getfield(L, 1, "priority");
+    if (lua_isnumber(L, -1))
+        e->buff.priority = static_cast<int>(lua_tointeger(L, -1));
+    lua_pop(L, 1);
+
+    lua_getfield(L, 1, "group");
+    if (lua_type(L, -1) == LUA_TSTRING)
+        e->group = lua_tostring(L, -1);
+    lua_pop(L, 1);
+    e->buff.group = e->group.empty() ? nullptr : e->group.c_str();
 
     // apply / update 回调
     lua_getfield(L, 1, "apply");
@@ -429,17 +448,22 @@ static int l_buff_runtime_id(lua_State *L) {
     return 1;
 }
 
-/// mod.buff.add(id, player, time) -> 实际持续时间 | -1
+/// mod.buff.add(id, player, time[, source]) -> 实际持续时间 | -1
 static int l_buff_add(lua_State *L) {
     const int id = static_cast<int>(luaL_checkinteger(L, 1));
     const patch_handle_t player = to_handle(L, 2);
     const int time = static_cast<int>(luaL_checkinteger(L, 3));
+    const patch_handle_t source = to_handle(L, 4);
     terraria_buff_handle_t *h = terraria_buff_manager_get_buff(id);
     if (!h || !player) {
         lua_pushinteger(L, -1);
         return 1;
     }
-    lua_pushinteger(L, terraria_buff_manager_add(h, player, time));
+    /* 老内核没有 add_ex：退回 add（拿不到 source，但不会崩） */
+    const int left = terraria_buff_manager_add_ex
+                             ? terraria_buff_manager_add_ex(h, player, time, source)
+                             : terraria_buff_manager_add(h, player, time);
+    lua_pushinteger(L, left);
     return 1;
 }
 

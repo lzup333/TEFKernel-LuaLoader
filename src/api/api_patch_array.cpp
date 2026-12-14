@@ -212,7 +212,13 @@ static int l_patch_array_at(lua_State *L) {
     const patch_handle_t array = to_handle(L, 1);
     if (!array)
         return luaL_error(L, "invalid array handle");
-    const size_t index = static_cast<size_t>(luaL_checkinteger(L, 2));
+    const lua_Integer raw_index = luaL_checkinteger(L, 2);
+    const size_t length = patchlib_array_length(array);
+    if (raw_index < 0 || (size_t) raw_index >= length) {
+        return luaL_error(L, "array index %I out of bounds (length %I)",
+                          raw_index, (lua_Integer) length);
+    }
+    const size_t index = (size_t) raw_index;
     const size_t raw_elem_bytes = patchlib_array_element_size(array);
     const size_t elem_bytes = array_element_bytes(array);
     const bool is_ref = array_is_reference(array, elem_bytes);
@@ -331,7 +337,13 @@ static int l_patch_array_set(lua_State *L) {
     const patch_handle_t array = to_handle(L, 1);
     if (!array)
         return luaL_error(L, "invalid array handle");
-    const size_t index = static_cast<size_t>(luaL_checkinteger(L, 2));
+    const lua_Integer raw_index = luaL_checkinteger(L, 2);
+    const size_t length = patchlib_array_length(array);
+    if (raw_index < 0 || (size_t) raw_index >= length) {
+        return luaL_error(L, "array index %I out of bounds (length %I)",
+                          raw_index, (lua_Integer) length);
+    }
+    const size_t index = (size_t) raw_index;
     const size_t raw_elem_bytes = patchlib_array_element_size(array);
     const size_t elem_bytes = array_element_bytes(array);
     const bool is_ref = array_is_reference(array, elem_bytes);

@@ -77,6 +77,10 @@ mod.patch.array_at_raw(array, i, size)               -- 原始字节读
 mod.patch.array_set_raw(array, i, raw)
 ```
 
+越界索引会直接抛 Lua 错误（`array index N out of bounds (length M)`），不再静默返回
+`nil` / `false`；`array_set` 返回 `false` 只表示元素类型无法按值封送。访问内核维护的
+数组（如 `Player.buffImmune`）前仍应先用 `array_length` 确认长度覆盖目标 ID。
+
 对象数组（如 `Main.npc`）用 `get_field_value(field, nil, "object")` 取：
 
 ```lua

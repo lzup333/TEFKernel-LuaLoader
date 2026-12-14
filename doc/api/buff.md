@@ -10,10 +10,13 @@ mod.buff.register{
     texture    = "buff.png",       -- 图标 PNG；不放用内核占位图
     debuff     = false,            -- 减益：图标红框、优先被顶掉
     no_time    = false,            -- 不显示剩余时间
-    pvp        = false,            -- 仅 PvP 生效
+    pvp        = false,            -- 客机对远端玩家只允许通过 PvP 消息(55)施加
     light_pet  = false,            -- 光源宠物（同类互斥）
     vanity_pet = false,            -- 观赏宠物（同类互斥）
-    apply  = function(player, time) end,        -- 被挂上时
+    persist_on_death = false,      -- 死亡保留（对应 Main.persistentBuff）
+    priority   = 0,                -- 同类顶替优先级，大者留下
+    group      = nil,              -- 同类分组；相同非空 group 的自定义 Buff 互斥
+    apply  = function(player, time, source) end,   -- 被挂上时；source 为施加者玩家或 nil
     update = function(player, buff_index) end,  -- 每帧，Buff 激活时；buff_index 是 player.buffType[] 槽位
     language = { en = { name = "Lua Regen", description = "+5 life/s" },
                  zh = { name = "Lua 再生", description = "每秒回复 5 点生命" } },
@@ -24,8 +27,17 @@ mod.buff.register{
   和原生 Buff 栏负责计时、绘制、悬停与联机；内核负责扩容按 buff id 索引的原版表。
 - **效果要自己在 `update` 里做**：原版 Buff 的效果写死在 `Player.UpdateBuffs` 里，自定义 Buff 原版不知道；
   `update` 每帧回调一次，`buff_index` 就是 `player.buffType[]` 的槽位下标。
-- `apply` 在 AddBuff **成功**后调用（目标免疫 / PvP 转发 / 时长为 0 都不会触发）；
-  同一 Buff 重复挂会刷新时长并再次调用。
+- `apply` 在 Buff **成功**挂上后调用（目标免疫 / PvP 转发 / 时长为 0 都不会触发）；
+  同一 Buff 重复挂会刷新时长并再次调用。第三参 `source` 是施加者玩家句柄；
+  环境、存档恢复和网络应用（消息 55 在目标端）时为 `nil`；消息 50 只同步 buffType，不会触发 apply。
+- `persist_on_death = true`：死亡时不清空该 Buff（写入 `Main.persistentBuff`），
+  默认 `false` 走原版行为，死亡清空。
+- `group` + `priority`：同组自定义 Buff 互斥。施加时若已有更高 priority 的同组 Buff，
+  本次施加失败（返回 `-1`）；否则低优先级的旧 Buff 会被顶掉。相同 priority 时后加者胜。
+  `light_pet` / `vanity_pet` 仍按原版规则同类互斥。
+- 目标 `buffImmune[id]` 为 true 时 `add` 直接返回 `-1`。客机对**远端**玩家的 `add`：
+  `pvp = true` 走原版消息 55 交给服务端校验，其余 Buff 拒绝本地改写（由网络同步）；
+  服务端施加上 Buff 后会广播消息 50。单机与本地玩家不受影响。
 - 名称与说明走 `language`；缺省时显示本地化键名。语言切换后内核会自动刷新已注册的文本。
 
 ## ⚠️ 注册返回值与 ID 分配时机（最容易踩的坑）
@@ -53,7 +65,8 @@ function apply_buff(player, name, seconds)
 end
 ```
 
-- `mod.buff.add(id, player, frames)` 返回施加后的**剩余帧数**，失败返回 `-1`（列表满 / ID 无效）；
+- `mod.buff.add(id, player, frames[, source])` 返回施加后的**剩余帧数**，失败返回 `-1`
+  （列表满 / ID 无效 / 免疫 / 同组优先级不足 / 非 PvP 远端目标）；`source` 是施加者玩家句柄，可省略；
 - `mod.buff.time(id, player)` 查剩余帧数，`mod.buff.remove(id, player)` 立即移除；
 - `frames` 单位是帧（60 帧 = 1 秒）；已存在时**取较长者**，不会把已有时间改短。
 
