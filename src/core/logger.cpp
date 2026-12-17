@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 
+#include <spdlog/async.h>
 #include <spdlog/sinks/android_sink.h>
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/sink.h>
@@ -71,7 +72,13 @@ void lualoader::logger::init() {
         sinks.push_back(stdout_sink);
 #endif
 
-        auto logger = std::make_shared<spdlog::logger>("LuaLoader", begin(sinks), end(sinks));
+        /* 异步日志：stdout/文件写入放到后台线程。
+         * 同步 sink + flush_on(info) 在日志量大时会把游戏主线程卡在控制台 I/O 上。 */
+        if (!spdlog::thread_pool())
+            spdlog::init_thread_pool(8192, 1);
+        auto logger = std::make_shared<spdlog::async_logger>(
+                "LuaLoader", begin(sinks), end(sinks), spdlog::thread_pool(),
+                spdlog::async_overflow_policy::overrun_oldest);
 #if !defined(NDEBUG)
         logger->set_level(spdlog::level::trace);
 #else
@@ -81,7 +88,7 @@ void lualoader::logger::init() {
         spdlog::register_logger(logger);
         spdlog::set_default_logger(logger);
 
-        logger->flush_on(spdlog::level::info);
+        logger->flush_on(spdlog::level::err);
         g_logger = logger;
 
         LOG_INFO("LuaLoader logger initialized successfully.");
@@ -119,11 +126,15 @@ void lualoader::logger::init_mod() {
         sinks.push_back(stdout_sink);
 #endif
 
-        auto logger = std::make_shared<spdlog::logger>("LuaLoaderMod", begin(sinks), end(sinks));
+        if (!spdlog::thread_pool())
+            spdlog::init_thread_pool(8192, 1);
+        auto logger = std::make_shared<spdlog::async_logger>(
+                "LuaLoaderMod", begin(sinks), end(sinks), spdlog::thread_pool(),
+                spdlog::async_overflow_policy::overrun_oldest);
         logger->set_level(spdlog::level::trace);
 
         spdlog::register_logger(logger);
-        logger->flush_on(spdlog::level::info);
+        logger->flush_on(spdlog::level::err);
         g_mod_logger = logger;
 
         LOG_INFO("LuaLoader mod logger initialized successfully.");
