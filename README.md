@@ -109,7 +109,7 @@ return { init = setup }
 
 ## 平台与构建
 
-支持 **Android arm64、Linux x64 / x86、Windows x64 / x86**。Lua 与 spdlog 已内置。
+支持 **Android arm64、Linux x64 / x86、Windows x64 / x86**。Lua、spdlog 和 libffi 3.8.3 已内置，由 CMake 一起构建。
 
 ```bash
 # 本地

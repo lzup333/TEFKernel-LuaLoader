@@ -9,6 +9,7 @@ LuaLoader 本体以 **AGPL-3.0-or-later** 发布，完整许可见 [`LICENSE`](L
 | 组件 | 版本 | 许可证 | 版权 | 仓库位置 | 用途 |
 | --- | --- | --- | --- | --- | --- |
 | Lua | 5.5.1 | MIT | © 1994-2026 Lua.org, PUC-Rio | `lib/lua-5.5.1/` | 内嵌 Lua 脚本引擎 |
+| [libffi](https://github.com/libffi/libffi/releases/tag/v3.8.3) | 3.8.3 | MIT | © 1996–2026 Anthony Green、Red Hat, Inc. 及其他贡献者 | `lib/libffi/` | 原生回调桥接 |
 | spdlog | 1.17.0 | MIT | © 2016-present Gabi Melman and spdlog contributors | `lib/spdlog-1.17.0/` | 日志 |
 | {fmt}（spdlog 内置） | 12.1.0 | MIT | © 2012-present Victor Zverovich and {fmt} contributors | `lib/spdlog-1.17.0/include/spdlog/fmt/bundled/` | spdlog 的格式化依赖 |
 | JSON for Modern C++（nlohmann/json） | 3.12.0 | MIT | © 2013-2025 Niels Lohmann | `includes/json.hpp` | JSON 解析 |
@@ -23,6 +24,7 @@ LuaLoader 本体以 **AGPL-3.0-or-later** 发布，完整许可见 [`LICENSE`](L
 | --- | --- | --- |
 | `LICENSES/AGPL-3.0.txt` | LuaLoader 本体 / TEFKernel(AGPL 部分) | <https://www.gnu.org/licenses/agpl-3.0.txt> |
 | `LICENSES/MIT-lua.txt` | Lua 5.5.1 | `lib/lua-5.5.1/src/lua.h`（随附源文件，版本匹配） |
+| [`LICENSES/MIT-libffi.txt`](LICENSES/MIT-libffi.txt) | libffi 3.8.3 | [随附的上游许可证](lib/libffi/LICENSE) |
 | `LICENSES/MIT-spdlog.txt` | spdlog v1.17.0 | <https://raw.githubusercontent.com/gabime/spdlog/v1.17.0/LICENSE> |
 | `LICENSES/MIT-fmt.txt` | {fmt} 12.1.0 | <https://raw.githubusercontent.com/fmtlib/fmt/12.1.0/LICENSE> |
 | `LICENSES/MIT-json.txt` | nlohmann/json v3.12.0 | <https://raw.githubusercontent.com/nlohmann/json/v3.12.0/LICENSE.MIT> |
@@ -43,6 +45,7 @@ LuaLoader 本体以 **AGPL-3.0-or-later** 发布，完整许可见 [`LICENSE`](L
 - 组件升级时，请同步更新本文件与 `LICENSES/`，并核对版本号与上游许可原文。
 - **stb_image**：vendored 于 `includes/vendor/stb_image.h`（上游 <https://github.com/nothings/stb>），双许可 MIT / Public Domain 任选其一；本项目仅启用 PNG。文件 SHA-256：`594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3`。
 - **xDL**：位于 `lib/gui-xdl/`，仅用于 Android 符号查找回退；版权与 MIT 原文见 `LICENSES/MIT-xdl.txt`。
+- **libffi**：感谢 Anthony Green、Red Hat, Inc. 和其他 libffi 贡献者。LuaLoader 使用官方源码和项目自带的 CMake 配置，发行包来源与校验值见 [UPSTREAM.md](lib/libffi/UPSTREAM.md)。
 
 
 > 本说明不构成法律意见；如需正式合规审查，请咨询专业人士。
