@@ -128,6 +128,11 @@ struct LuaTileEntry {
     int tex_w = 0;
     int tex_h = 0;
     bool tex_tried = false;
+    std::string outline_path;
+    std::vector<unsigned char> outline_pixels;
+    int outline_w = 0;
+    int outline_h = 0;
+    bool outline_tried = false;
     std::string drop_item_name;
     std::vector<int> merge_ids;
     std::vector<std::string> merge_names;
@@ -135,6 +140,7 @@ struct LuaTileEntry {
     std::vector<int> adj_ids;
     std::vector<std::string> adj_names;
     int on_drop_ref = LUA_NOREF;
+    int on_interact_ref = LUA_NOREF;
     std::map<int, std::string> lang; // culture -> map name
     bool registered = false;
     int runtime_id = -1;
@@ -288,6 +294,34 @@ static patch_handle_t lua_tile_get_texture(terraria_tile_handle_t *current) {
                                          e->tex_tried, "[mod.tile]");
 }
 
+static patch_handle_t lua_tile_get_outline(terraria_tile_handle_t *current) {
+    LuaTileEntry *e = tile_from_handle(current);
+    if (!e)
+        return PATCH_NULL;
+    return create_texture_asset_from_png(e->outline_path, e->outline_pixels,
+                                         e->outline_w, e->outline_h,
+                                         e->outline_tried, "[mod.tile.outline]");
+}
+
+static bool lua_tile_on_interact(terraria_tile_handle_t *tile, int x, int y, int player) {
+    LuaTileEntry *e = tile_from_handle(tile);
+    if (!e || e->on_interact_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
+        return false;
+
+    lua_State *L = e->L;
+    lualoader::StateLock lock(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, e->on_interact_ref);
+    lua_pushinteger(L, x);
+    lua_pushinteger(L, y);
+    lua_pushinteger(L, player);
+    const bool ok = lua_pcall(L, 3, 1, 0) == LUA_OK;
+    if (!ok)
+        LOG_ERROR("[mod.tile.on_interact] {}", lua_tostring(L, -1) ? lua_tostring(L, -1) : "<non-string error>");
+    const bool handled = ok && lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    return handled;
+}
+
 static bool lua_tile_get_drop(terraria_tile_handle_t *current, int x, int y,
                               int *out_item_id, int *out_stack) {
     LuaTileEntry *e = tile_from_handle(current);
@@ -413,12 +447,12 @@ static int l_tile_register(lua_State *L) {
     lua_pop(L, 1);
 
     static const char *const allowed[] = {
-        "name", "texture", "object_style", "solid", "solid_top", "merge_dirt",
+        "name", "texture", "outline_texture", "object_style", "solid", "solid_top", "merge_dirt",
         "block_light", "frame_important", "min_pick", "mine_resist", "cut",
         "no_fail", "no_attach", "table", "lava_death", "water_death", "shine",
         "spelunker", "bouncy", "blend_all", "lava_immune_object", "dust_type",
         "hit_sound", "drop", "drop_stack", "on_drop", "merge_with", "adj_tiles",
-        "light", "map_color", "language",
+        "light", "map_color", "language", "on_interact", "container", "container_slots",
     };
     validate_content_keys(L, 1, "mod.tile.register", tile_name.c_str(), allowed,
                           sizeof(allowed) / sizeof(allowed[0]));
@@ -644,11 +678,41 @@ static int l_tile_register(lua_State *L) {
     e->tile.tile_ops.get_texture = lua_tile_get_texture;
     e->tile.tile_ops.get_drop = (e->on_drop_ref != LUA_NOREF) ? lua_tile_get_drop : nullptr;
     e->tile.tile_ops.get_light = nullptr;
+    e->tile.container = read_table_bool_opt(L, 1, "container", false);
+    e->tile.container_slots = read_table_int_opt(L, 1, "container_slots", 0);
+    lua_getfield(L, 1, "on_interact");
+    if (lua_isfunction(L, -1)) {
+        e->on_interact_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+        e->tile.interactable = true;
+        e->tile.tile_ops.on_interact = lua_tile_on_interact;
+    } else {
+        lua_pop(L, 1);
+    }
 
-    if (!terraria_tile_manager_register_tile(&e->tile)) {
+    lua_getfield(L, 1, "outline_texture");
+    const bool has_outline = !lua_isnil(L, -1);
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        e->outline_path = resolve_item_image(handle->private_dir, handle->mod_dir,
+                                             lua_tostring(L, -1));
+    }
+    lua_pop(L, 1);
+
+    bool registered = false;
+    if (!has_outline) {
+        registered = terraria_tile_manager_register_tile(&e->tile);
+    } else if (e->outline_path.empty()) {
+        LOG_ERROR("[mod.tile] {}: outline_texture 必须指向可读取的 PNG", tile_name);
+    } else if (!terraria_tile_manager_register_with_outline) {
+        LOG_ERROR("[mod.tile] {}: 当前内核不支持 outline_texture", tile_name);
+    } else {
+        registered = terraria_tile_manager_register_with_outline(&e->tile, lua_tile_get_outline);
+    }
+    if (!registered) {
         LOG_ERROR("[mod.tile] {}: 注册失败", tile_name);
         if (e->on_drop_ref != LUA_NOREF)
             luaL_unref(L, LUA_REGISTRYINDEX, e->on_drop_ref);
+        if (e->on_interact_ref != LUA_NOREF)
+            luaL_unref(L, LUA_REGISTRYINDEX, e->on_interact_ref);
         delete e;
         lua_pushnil(L);
         return 1;
@@ -730,6 +794,8 @@ void unregister_tiles(lua_mod_handle_t *handle) {
             terraria_tile_manager_unregister_tile(&e->tile);
         if (handle->L && e->on_drop_ref != LUA_NOREF)
             luaL_unref(handle->L, LUA_REGISTRYINDEX, e->on_drop_ref);
+        if (handle->L && e->on_interact_ref != LUA_NOREF)
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->on_interact_ref);
         delete e;
         g_lua_tiles.erase(g_lua_tiles.begin() + static_cast<long>(i));
     }

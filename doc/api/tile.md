@@ -4,6 +4,14 @@
 
 注册表只接受本页列出的顶层属性；未知属性会让注册立即失败。
 
+`on_interact(x, y, player)` 接收点击的图格坐标和玩家索引，返回 `true` 表示已处理这次操作。`container = true` 使用原版箱子交互，`container_slots` 可设为 1 到 40，省略时为 40。
+
+`outline_texture` 指定交互高亮使用的 PNG。尺寸、各帧位置和留缝须与 `texture` 一致，描边之外留透明。使用此字段需要同步更新 TEFKernel。
+
+箱子请使用 `object_style = "2x2"`。原版保存箱子时只检查左上角起的 2×2 区域，缺少 Mod 时内核也会换成 2×2 的原版占位箱。普通家具和交互图格可以按需选择其他尺寸。
+
+放置预览按预设检查占地和支撑。以平坦实心地面为例，`2x2` 的鼠标定位格是左下格，`3x2` 是中下格，且底边每一列都需要支撑。
+
 ```lua
 local tid = mod.tile.register{
     name           = "purple_ore",    -- 必填，同 Mod 内唯一
@@ -15,6 +23,7 @@ local tid = mod.tile.register{
     solid_top      = false,           -- 仅顶部可站立（"platform" 默认 true）
     block_light    = true,            -- 遮挡光照（默认同实心方块的 solid；"closed_door" 默认 true）
     frame_important= false,           -- 按帧图摆放（object_style != "none" 时默认 true）
+    outline_texture = "Tiles/WorkbenchOutline.png", -- 可选，交互高亮使用的 PNG
     merge_dirt     = false,           -- 与泥土融合
     min_pick       = 35,              -- 最低镐力要求
     mine_resist    = 1.5,             -- 挖掘耐久系数（默认 1.0）
