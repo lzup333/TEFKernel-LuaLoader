@@ -854,6 +854,18 @@ bool g_mouse_pressed = false;
 bool g_mouse_released = false;
 bool g_mouse_right_down = false;
 bool g_prev_mouse_down = false;
+/// 输入边沿锁存：Update 采样到的按下/抬起一直保留到本次 Draw 收尾消费。
+/// PE 的 Game.UnityUpdate 是固定步长追帧：限 30fps 时一个 Unity 帧里会跑
+/// 两次 Main.Update、一次 Main.Draw；每次 Update 直接覆盖边沿，会让第一次
+/// 采样到的按下/抬起在 Draw 前被冲掉，表现为低帧率下按钮时灵时不灵。
+void latch_mouse_edges(bool pressed_now, bool released_now) {
+    if (pressed_now) g_mouse_pressed = true;
+    if (released_now) g_mouse_released = true;
+}
+void clear_mouse_edges() {
+    g_mouse_pressed = false;
+    g_mouse_released = false;
+}
 bool g_hover_gui = false;
 std::string g_render_owner, g_input_owner, g_pointer_owner;
 ClickState g_click_state;
@@ -975,13 +987,15 @@ void update_input() {
 
             if (active_cursor || g_prev_mouse_down) {
                 android_touch_handled = true;
+                const bool was_down = g_prev_mouse_down;
                 if (active_cursor) {
                     g_mouse_x = active_ui_pos.x;
                     g_mouse_y = active_ui_pos.y;
                 }
                 g_mouse_down = touch_down;
-                g_mouse_pressed = g_mouse_down && !g_prev_mouse_down;
-                g_mouse_released = active_cursor && !g_mouse_down && g_prev_mouse_down;
+                /* 抬起时游标可能已经从列表消失（active_cursor 为空）：
+                 * 只要上一帧是按下，就合成一次抬起，沿用最后按下的位置。 */
+                latch_mouse_edges(g_mouse_down && !was_down, was_down && !g_mouse_down);
                 g_prev_mouse_down = g_mouse_down;
 
                 if (!g_mouse_down && !g_mouse_released) {
@@ -998,9 +1012,9 @@ void update_input() {
             g_mouse_x = static_cast<float>(read_int(g_gfx.a_mouse_x, 0));
             g_mouse_y = static_cast<float>(read_int(g_gfx.a_mouse_y, 0));
         }
+        const bool was_down = g_prev_mouse_down;
         g_mouse_down = raw_down;
-        g_mouse_pressed = g_mouse_down && !g_prev_mouse_down;
-        g_mouse_released = !g_mouse_down && g_prev_mouse_down;
+        latch_mouse_edges(g_mouse_down && !was_down, was_down && !g_mouse_down);
         g_prev_mouse_down = g_mouse_down;
         if (!g_mouse_down && !g_mouse_released) {
             g_mouse_x = -FLT_MAX;
@@ -1010,9 +1024,9 @@ void update_input() {
 #else
     g_mouse_x = static_cast<float>(read_int(g_gfx.a_mouse_x, 0));
     g_mouse_y = static_cast<float>(read_int(g_gfx.a_mouse_y, 0));
+    const bool was_down = g_prev_mouse_down;
     g_mouse_down = read_bool(g_gfx.a_mouse_left, false);
-    g_mouse_pressed = g_mouse_down && !g_prev_mouse_down;
-    g_mouse_released = !g_mouse_down && g_prev_mouse_down;
+    latch_mouse_edges(g_mouse_down && !was_down, was_down && !g_mouse_down);
     g_prev_mouse_down = g_mouse_down;
 #endif
     g_mouse_right_down = read_bool(g_gfx.a_mouse_right, false);

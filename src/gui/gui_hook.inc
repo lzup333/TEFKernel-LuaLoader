@@ -891,6 +891,7 @@ void finalize_gui_frame() {
     if (!g_mouse_down)
         g_active_scroll.clear();
     g_click_state.finish(g_mouse_down, g_mouse_released);
+    clear_mouse_edges();
 
 #if defined(__ANDROID__)
     if (!g_mouse_down) {
@@ -1080,11 +1081,15 @@ void frame_postfix(patch_handle_t main_instance, void **, void *, const patch_me
         ++g_frame_token;
     g_render_layer = 1;
     resolve_gfx();
-    if (!g_gfx.usable)
+    if (!g_gfx.usable) {
+        clear_mouse_edges();
         return;
+    }
     // 启动画面阶段不绘制（贴图/字体未就绪）。
-    if (read_bool(g_gfx.a_show_splash, false))
+    if (read_bool(g_gfx.a_show_splash, false)) {
+        clear_mouse_edges();
         return;
+    }
 #if defined(__ANDROID__)
     /* 整帧只切换一次 SetupRenderingUI(true/false)。
      * 之前 hud_above 的具名窗口和 legacy 窗口各自进入/退出一次 UI 渲染模式，
