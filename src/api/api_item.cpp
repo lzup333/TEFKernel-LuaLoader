@@ -50,6 +50,7 @@ struct LuaItemEntry {
     patch_handle_t equip_asset;   // 持有到内核真正写入 TextureAssets.Acc*
     void *equip_asset_root;       // Android GC 根，防止挂起期间 Asset 被回收
     patch_handle_t f_equip_slot;
+    int wing_frames = 4;
     bool has_wing_stats;
     int wing_fly_time;
     float wing_speed;
@@ -96,20 +97,32 @@ static void lua_item_ensure_equip_texture(LuaItemEntry *e) {
     if (e->equip_pixels.empty() || e->equip_w <= 0 || e->equip_h <= 0)
         return;
 
+    const bool wing = e->equip_slot == "wing";
+    const int frames = wing ? e->wing_frames : 1;
+    if (frames < 1 || frames > 4 || e->equip_h % frames != 0) {
+        LOG_WARN("[mod.item] {}: 翅膀帧数须为 1–4，且贴图高度须能整除帧数", e->name);
+        e->equip_pixels.clear();
+        return;
+    }
     const size_t w = static_cast<size_t>(e->equip_w);
-    const size_t h = static_cast<size_t>(e->equip_h);
+    const size_t frame_height = static_cast<size_t>(e->equip_h / frames);
+    // 原版通用翅膀绘制固定四格：循环拷贝输入帧，仍走原版着色和染料。
+    const size_t h = frame_height * (wing ? 4 : 1);
     const size_t sz = w * h * 4;
     auto *buf = static_cast<unsigned char *>(malloc(sz));
     if (!buf) return;
+    for (size_t y = 0; y < h; ++y) {
+        const size_t src = (y / frame_height % frames) * frame_height + y % frame_height;
 #if defined(__ANDROID__)
-    for (size_t y = 0; y < h; ++y)
-        std::memcpy(buf + y * w * 4, e->equip_pixels.data() + (h - 1 - y) * w * 4, w * 4);
+        const size_t dst = h - 1 - y;
 #else
-    std::memcpy(buf, e->equip_pixels.data(), sz);
+        const size_t dst = y;
 #endif
+        std::memcpy(buf + dst * w * 4, e->equip_pixels.data() + src * w * 4, w * 4);
+    }
     premultiply_alpha(buf, sz);
     patch_handle_t tex = terraria_texture2d_create(
-            e->equip_w, e->equip_h, TEXTURE_FORMAT_RGBA32, buf, sz);
+            e->equip_w, static_cast<int>(h), TEXTURE_FORMAT_RGBA32, buf, sz);
     free(buf);
     if (!patchlib_is_valid(tex)) return;
 
@@ -183,16 +196,13 @@ static void lua_item_set_defaults(terraria_item_handle_t *current, const patch_h
         }
     }
 
-    /* 外观饰品：把 Item.<slot>Slot 指向预留下的槽位，并懒加载贴图 */
+    /* 贴图成功提交后即可写槽位：读档可早于贴图队列落地，旧实例不会重跑 SetDefaults。 */
     if (e->equip_slot_index >= 0) {
         lua_item_ensure_equip_texture(e);
-        bool ready = true;
-        if (terraria_item_manager_accessory_texture_ready)
-            ready = terraria_item_manager_accessory_texture_ready(
-                    e->equip_slot.c_str(), e->equip_slot_index);
-        if (ready && patchlib_is_valid(e->f_equip_slot)) {
-            int idx = e->equip_slot_index;
-            patchlib_field_set_value(e->f_equip_slot, inst, &idx);
+        if (e->equip_tex_done && patchlib_is_valid(e->f_equip_slot)) {
+            const int idx = e->equip_slot_index;
+            const auto type = patchlib_field_get_type(e->f_equip_slot);
+            item_field_write(e->f_equip_slot, inst, type, &idx);
         }
     }
 
@@ -726,6 +736,17 @@ static int l_item_register(lua_State *L) {
         }
         lua_pop(L, 1);
 
+        if (slot == "legs") slot = "leg";
+        if (slot == "wing") {
+            lua_getfield(L, -1, "frames");
+            if (!lua_isnil(L, -1)) {
+                int valid = 0;
+                const auto frames = lua_tointegerx(L, -1, &valid);
+                e->wing_frames = valid && frames >= 1 && frames <= 4
+                    ? static_cast<int>(frames) : 0;
+            }
+            lua_pop(L, 1);
+        }
         if (!slot.empty()) {
             e->equip_slot = slot;
             if (terraria_item_manager_reserve_accessory_slot)
@@ -739,17 +760,29 @@ static int l_item_register(lua_State *L) {
                     LOG_WARN("[mod.item] {}: 外观槽位 {} 预留失败（看内核日志）",
                              item_name, slot);
             } else {
-                if (slot == "wing" && e->has_wing_stats) {
-                    if (terraria_item_manager_set_wing_stats)
-                        terraria_item_manager_set_wing_stats(
-                                e->equip_slot_index, e->wing_fly_time,
-                                e->wing_speed, e->wing_acceleration,
-                                e->wing_hover, e->wing_hover_speed,
-                                e->wing_hover_acceleration);
-                    else
-                        LOG_WARN("[mod.item] {}: 当前 TEFKernel 不支持设置翅膀属性，请更新内核",
-                                 item_name);
+                if (slot == "wing" && e->has_wing_stats &&
+                    (!terraria_item_manager_set_wing_stats ||
+                     !terraria_item_manager_set_wing_stats(
+                             e->equip_slot_index, e->wing_fly_time,
+                             e->wing_speed, e->wing_acceleration,
+                             e->wing_hover, e->wing_hover_speed,
+                             e->wing_hover_acceleration)))
+                    LOG_WARN("[mod.item] {}: 设置翅膀属性失败", item_name);
+                lua_getfield(L, -1, "sets");
+                if (lua_istable(L, -1)) {
+                    lua_pushnil(L);
+                    while (lua_next(L, -2)) {
+                        if (lua_type(L, -2) == LUA_TSTRING && lua_isboolean(L, -1)) {
+                            const char *flag = lua_tostring(L, -2);
+                            if (!terraria_item_manager_set_equip_flag ||
+                                !terraria_item_manager_set_equip_flag(slot.c_str(),
+                                     e->equip_slot_index, flag, lua_toboolean(L, -1)))
+                                LOG_WARN("[mod.item] {}: 无法设置外观标记 {}.{}", item_name, slot, flag);
+                        }
+                        lua_pop(L, 1);
+                    }
                 }
+                lua_pop(L, 1);
                 if (!tex.empty()) {
                     e->equip_texture_path = resolve_item_image(
                             handle->private_dir, handle->mod_dir, tex);

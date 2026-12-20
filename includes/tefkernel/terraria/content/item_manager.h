@@ -161,6 +161,8 @@ DEFINE_FUNCTION(void, terraria_item_manager_set_prefix_class, terraria_item_hand
  * @return 新槽位索引（ArmorIDs.<X> 的 Count 之后），失败 -1
  */
 DEFINE_FUNCTION(int, terraria_item_manager_reserve_accessory_slot, const char *slot)
+DEFINE_FUNCTION(bool, terraria_item_manager_set_equip_flag,
+                const char *slot, int index, const char *flag, bool value)
 
 /**
  * @brief 设置外观饰品槽位的贴图 Asset<Texture2D>
