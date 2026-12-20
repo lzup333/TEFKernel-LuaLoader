@@ -17,8 +17,29 @@ function on_gui()
 end
 ```
 
-`on_ResetEffects(player)` 在每次玩家重置效果后调用。当前可读写的玩家属性只有
-`player.mana`，对象只在这次回调中有效。
+## 玩家事件
+
+在入口脚本中声明需要的函数。回调在对应的游戏逻辑完成后执行。
+
+| 函数 | 调用时机 |
+|---|---|
+| `on_ResetEffects(player)` | 玩家重置状态后 |
+| `on_UpdateBuffs(player)` | 游戏更新玩家 Buff 后 |
+| `on_UpdateEquips(player)` | 游戏更新装备效果后 |
+| `on_ItemCheck(player)` | 游戏处理本次物品检查后，每次检查都可能调用 |
+
+可以直接读写生命、魔力和移动属性。例如在装备效果更新后增加移动速度：
+
+```lua
+function on_UpdateEquips(player)
+    player.move_speed = player.move_speed + 0.10
+end
+```
+
+- 整数属性：`life`、`max_life`、`mana`、`max_mana`、`defense`、`immune_time`。上限是当前生效的上限，无敌时间以游戏帧计。
+- 小数属性：`move_speed`、`max_run_speed`、`run_acceleration`、`gravity`。
+
+`player` 只在当前回调内可用。这些回调跟随游戏的玩家更新，可能收到其他玩家。每帧由游戏重新计算的属性应在对应的事件里修改。
 
 存档与联机生命周期：
 

@@ -30,6 +30,8 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <cmath>
+#include <cstdlib>
 
 #include "tefkernel/patchlib/field.h"
 #include <optional>
@@ -236,6 +238,9 @@ bool load(lua_mod_handle_t *handle, const std::string &config_path, const std::s
     const bool valid =
         (uses_standard_load || ref_lifecycle_field(L, globals, "load", handle->init_ref, err)) &&
         ref_lifecycle_field(L, globals, "on_ResetEffects", handle->reset_effects_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_UpdateBuffs", handle->update_buffs_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_UpdateEquips", handle->update_equips_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_ItemCheck", handle->item_check_ref, err) &&
         ref_lifecycle_field(L, globals, "on_save", handle->save_ref, err) &&
         ref_lifecycle_field(L, globals, "on_load", handle->load_ref, err) &&
         ref_lifecycle_field(L, globals, "on_world_save", handle->world_save_ref, err) &&
@@ -274,37 +279,104 @@ constexpr char player_metatable[] = "LuaLoader.Schema3.Player";
 
 struct PlayerView {
     patch_handle_t player;
-    patch_handle_t mana_field;
 };
 
-PlayerView *check_mana_property(lua_State *L) {
+struct PlayerProperty {
+    const char *name;
+    const char *field;
+    patch_type_t type;
+    patch_handle_t handle{};
+};
+
+PlayerProperty player_properties[] = {
+    {"life", "statLife", PATCH_INT32},
+    {"max_life", "statLifeMax2", PATCH_INT32},
+    {"mana", "statMana", PATCH_INT32},
+    {"max_mana", "statManaMax2", PATCH_INT32},
+    {"defense", "statDefense", PATCH_INT32},
+    {"immune_time", "immuneTime", PATCH_INT32},
+    {"move_speed", "moveSpeed", PATCH_FLOAT},
+    {"max_run_speed", "maxRunSpeed", PATCH_FLOAT},
+    {"run_acceleration", "runAcceleration", PATCH_FLOAT},
+    {"gravity", "gravity", PATCH_FLOAT},
+};
+
+PlayerView *check_player(lua_State *L) {
     auto *view = static_cast<PlayerView *>(luaL_checkudata(L, 1, player_metatable));
     luaL_argcheck(L, view->player != nullptr, 1, "player is only valid during the event");
-    luaL_argcheck(L, std::strcmp(luaL_checkstring(L, 2), "mana") == 0, 2, "unknown player property");
     return view;
 }
 
+const PlayerProperty &check_player_property(lua_State *L) {
+    const char *name = luaL_checkstring(L, 2);
+    for (const auto &property : player_properties) {
+        if (std::strcmp(name, property.name) == 0) {
+            if (!patchlib_is_valid(property.handle))
+                luaL_error(L, "Player property '%s' is unavailable", name);
+            return property;
+        }
+    }
+
+    luaL_error(L, "Unknown player property '%s'", name);
+    std::abort();
+}
+
 int read_player_property(lua_State *L) {
-    const auto *view = check_mana_property(L);
-    int32_t value = 0;
-    patchlib_field_get_value(view->mana_field, view->player, &value);
-    lua_pushinteger(L, value);
+    const auto *view = check_player(L);
+    const auto &property = check_player_property(L);
+    if (property.type == PATCH_FLOAT) {
+        float value = 0;
+        patchlib_field_get_value(property.handle, view->player, &value);
+        lua_pushnumber(L, value);
+    } else {
+        int32_t value = 0;
+        patchlib_field_get_value(property.handle, view->player, &value);
+        lua_pushinteger(L, value);
+    }
     return 1;
 }
 
 int write_player_property(lua_State *L) {
-    const auto *view = check_mana_property(L);
-    const lua_Integer value = luaL_checkinteger(L, 3);
-    luaL_argcheck(L, value >= 0 && value <= std::numeric_limits<int32_t>::max(), 3,
-                  "mana must be a non-negative 32-bit integer");
-    auto mana = static_cast<int32_t>(value);
-    patchlib_field_set_value(view->mana_field, view->player, &mana);
+    const auto *view = check_player(L);
+    const auto &property = check_player_property(L);
+    if (property.type == PATCH_FLOAT) {
+        const auto value = luaL_checknumber(L, 3);
+        luaL_argcheck(L, std::isfinite(value) &&
+                             std::abs(value) <= std::numeric_limits<float>::max(),
+                      3, "expected a finite float");
+        auto field_value = static_cast<float>(value);
+        patchlib_field_set_value(property.handle, view->player, &field_value);
+    } else {
+        const auto value = luaL_checkinteger(L, 3);
+        luaL_argcheck(L, value >= 0 && value <= std::numeric_limits<int32_t>::max(),
+                      3, "expected a non-negative 32-bit integer");
+        auto field_value = static_cast<int32_t>(value);
+        patchlib_field_set_value(property.handle, view->player, &field_value);
+    }
     return 0;
 }
 
 } // namespace
 
-void call_reset_effects(lua_mod_handle_t *handle, patch_handle_t player, patch_handle_t mana_field) {
+void bind_player_fields(patch_handle_t player_type) {
+    for (auto &property : player_properties) {
+        property.handle = patchlib_type_get_field(player_type, property.field);
+        if (patchlib_is_valid(property.handle) &&
+            patchlib_field_get_type(property.handle) != property.type) {
+            patchlib_free(property.handle);
+            property.handle = nullptr;
+        }
+    }
+}
+
+void free_player_fields() {
+    for (auto &property : player_properties) {
+        patchlib_free(property.handle);
+        property.handle = nullptr;
+    }
+}
+
+void call_player_event(lua_mod_handle_t *handle, int ref, const char *event, patch_handle_t player) {
     lua_State *L = handle->L;
     if (!L)
         return;
@@ -314,7 +386,7 @@ void call_reset_effects(lua_mod_handle_t *handle, patch_handle_t player, patch_h
 
     // 回调结束前保留一份强引用，使保存到 Lua 变量里的视图也能安全失效。
     auto *view = static_cast<PlayerView *>(lua_newuserdatauv(L, sizeof(PlayerView), 0));
-    *view = {player, mana_field};
+    *view = {player};
     if (luaL_newmetatable(L, player_metatable)) {
         lua_pushcfunction(L, read_player_property);
         lua_setfield(L, -2, "__index");
@@ -326,12 +398,12 @@ void call_reset_effects(lua_mod_handle_t *handle, patch_handle_t player, patch_h
     lua_setmetatable(L, -2);
 
     lua_pushcfunction(L, traceback);
-    lua_rawgeti(L, LUA_REGISTRYINDEX, handle->reset_effects_ref);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
     lua_pushvalue(L, base + 1);
     const int result = lua_pcall(L, 1, 0, base + 2);
     view->player = nullptr;
     if (result != LUA_OK)
-        LOG_ERROR("[lua] on_ResetEffects failed for {}: {}", handle->mod_id, lua_tostring(L, -1));
+        LOG_ERROR("[lua] {} failed for {}: {}", event, handle->mod_id, lua_tostring(L, -1));
     lua_settop(L, base);
 }
 
@@ -424,6 +496,9 @@ void close(lua_mod_handle_t *handle) {
     // 4) 清掉注册表引用/网络回调，避免悬垂。
     handle->initialized = false;
     handle->reset_effects_ref = LUA_NOREF;
+    handle->update_buffs_ref = LUA_NOREF;
+    handle->update_equips_ref = LUA_NOREF;
+    handle->item_check_ref = LUA_NOREF;
     handle->init_ref = LUA_NOREF;
     handle->save_ref = LUA_NOREF;
     handle->load_ref = handle->world_save_ref = handle->world_load_ref = LUA_NOREF;

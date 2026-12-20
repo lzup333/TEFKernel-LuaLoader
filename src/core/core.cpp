@@ -312,41 +312,70 @@ void lualoader::core::call_all_on_save() {
 
 namespace {
 
-patch_hook_id_t reset_effects_hook = PATCH_HOOK_INVALID_ID;
-patch_handle_t player_mana_field = nullptr;
+struct PlayerEvent {
+    const char *method;
+    int parameter_count;
+    const char *callback;
+    int lualoader::lua_mod_handle_t::*ref;
+    patch_hook_id_t hook{PATCH_HOOK_INVALID_ID};
+};
 
-void reset_effects_postfix(patch_handle_t player, void **, void *, const patch_method_signature_t *) {
+PlayerEvent player_events[] = {
+    {"ResetEffects", 0, "on_ResetEffects", &lualoader::lua_mod_handle_t::reset_effects_ref},
+    {"UpdateBuffs", 1, "on_UpdateBuffs", &lualoader::lua_mod_handle_t::update_buffs_ref},
+    {"UpdateEquips", 1, "on_UpdateEquips", &lualoader::lua_mod_handle_t::update_equips_ref},
+    {"ItemCheck", 0, "on_ItemCheck", &lualoader::lua_mod_handle_t::item_check_ref},
+};
+
+bool player_fields_bound = false;
+
+template <size_t Index>
+void player_event_postfix(patch_handle_t player, void **, void *, const patch_method_signature_t *) {
     if (!player)
         return;
+
+    const auto &event = player_events[Index];
     for (const auto &entry : lualoader::core::lua_mod_handles) {
         auto *handle = entry.second;
-        if (handle->initialized && handle->reset_effects_ref != LUA_NOREF)
-            lualoader::lua_engine::call_reset_effects(handle, player, player_mana_field);
+        const int ref = handle->*(event.ref);
+        if (handle->initialized && ref != LUA_NOREF)
+            lualoader::lua_engine::call_player_event(handle, ref, event.callback, player);
     }
 }
 
-bool install_reset_effects_hook() {
-    if (reset_effects_hook != PATCH_HOOK_INVALID_ID)
-        return true;
+bool install_player_events(const lualoader::lua_mod_handle_t *handle) {
+    const postfix_callback_t callbacks[] = {
+        player_event_postfix<0>, player_event_postfix<1>,
+        player_event_postfix<2>, player_event_postfix<3>,
+    };
+    static_assert(sizeof(callbacks) / sizeof(callbacks[0]) ==
+                  sizeof(player_events) / sizeof(player_events[0]));
 
-    const auto player = patchlib_type_get_type("Terraria", "Player");
-    if (!patchlib_is_valid(player))
-        return false;
+    for (size_t i = 0; i < sizeof(player_events) / sizeof(player_events[0]); ++i) {
+        auto &event = player_events[i];
+        if (handle->*(event.ref) == LUA_NOREF || event.hook != PATCH_HOOK_INVALID_ID)
+            continue;
 
-    const auto method = patchlib_type_get_method_by_param_count(player, "ResetEffects", 0);
-    player_mana_field = patchlib_type_get_field(player, "statMana");
-    if (patchlib_is_valid(method) && patchlib_is_valid(player_mana_field) &&
-        patchlib_field_get_type(player_mana_field) == PATCH_INT32)
-        reset_effects_hook = patchlib_install_prepost_hook(method, nullptr, reset_effects_postfix);
+        const auto player = patchlib_type_get_type("Terraria", "Player");
+        if (patchlib_is_valid(player)) {
+            const auto method = patchlib_type_get_method_by_param_count(
+                player, event.method, event.parameter_count);
+            if (patchlib_is_valid(method))
+                event.hook = patchlib_install_prepost_hook(method, nullptr, callbacks[i]);
+            if (event.hook != PATCH_HOOK_INVALID_ID && !player_fields_bound) {
+                lualoader::lua_engine::bind_player_fields(player);
+                player_fields_bound = true;
+            }
+            patchlib_free(method);
+            patchlib_free(player);
+        }
 
-    patchlib_free(method);
-    patchlib_free(player);
-    if (reset_effects_hook != PATCH_HOOK_INVALID_ID)
-        return true;
-
-    patchlib_free(player_mana_field);
-    player_mana_field = nullptr;
-    return false;
+        if (event.hook == PATCH_HOOK_INVALID_ID) {
+            LOG_ERROR("Cannot install Player.{} for Lua mod {}", event.method, handle->mod_id);
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -365,8 +394,8 @@ ml_result_t lualoader::core::init_mod(mod_manifest_t *mod_manifest) {
     }
 
     auto *handle = it->second;
-    if (handle->reset_effects_ref != LUA_NOREF && !install_reset_effects_hook()) {
-        LOG_ERROR("Cannot install Player.ResetEffects for Lua mod {}", mod_manifest->mod_id);
+    if (!install_player_events(handle)) {
+        unload_mod(mod_manifest);
         return ML_ERROR;
     }
 
@@ -482,12 +511,14 @@ ml_result_t lualoader::core::cleanup_ml(ml_entry_t *ml_entry) {
 
     terraria_net_set_mod_message_handler(nullptr);
     uninstall_player_save_hook();
-    if (reset_effects_hook != PATCH_HOOK_INVALID_ID) {
-        patchlib_uninstall_hook(reset_effects_hook);
-        reset_effects_hook = PATCH_HOOK_INVALID_ID;
+    for (auto &event : player_events) {
+        if (event.hook != PATCH_HOOK_INVALID_ID) {
+            patchlib_uninstall_hook(event.hook);
+            event.hook = PATCH_HOOK_INVALID_ID;
+        }
     }
-    patchlib_free(player_mana_field);
-    player_mana_field = nullptr;
+    lua_engine::free_player_fields();
+    player_fields_bound = false;
     companion_save::shutdown();
 
 #ifdef LUALOADER_GUI
