@@ -6,7 +6,7 @@
 mod.audio.play_vanilla("Item1", x, y)
 ```
 
-Mod 音效放入 `Resources/Audio/`，然后加载 WAV 文件：
+Mod 音效放入 `Resources/Audio/`，然后加载音频文件：
 
 ```lua
 local sound
@@ -22,7 +22,7 @@ function play_open()
 end
 ```
 
-目前支持 PCM 或 float WAV。`mod.audio.load(path, options)` 返回音效对象；加载失败返回 `nil, error`。
+内核使用 miniaudio 解码，支持 WAV、MP3 和 FLAC。`mod.audio.load(path, options)` 返回音效对象；加载失败返回 `nil, error`。
 选项可设置 `looping` 和初始 `volume`。
 
 ```lua
@@ -33,4 +33,29 @@ sound:unload()
 ```
 
 播放返回实例编号，可用 `mod.audio.pause`、`resume`、`stop`、`set_volume` 和 `is_playing` 控制。
-原版的物品 `use_sound`、NPC `hit_sound` 和 `death_sound` 会由游戏自动播放。
+## 自动播放
+
+把音频文件放在 `Resources/Audio/`，然后在内容注册表里填写文件名。例如：
+
+```lua
+function load()
+    mod.item.register {
+        name = "chime",
+        texture = "chime.png",
+        useStyle = 1,
+        useTime = 20,
+        useAnimation = 20,
+        use_sound = "chime.wav",
+    }
+end
+```
+
+| 内容 | 字段 | 播放时机 |
+|---|---|---|
+| 物品 | `use_sound` | 物品实际使用时 |
+| NPC | `hit_sound` | NPC 受到有效攻击时 |
+| NPC | `death_sound` | NPC 死亡时 |
+| 弹幕 | `kill_sound` | 弹幕销毁时 |
+| 图格 | `interact_sound` | `on_interact` 返回 `true` 后 |
+
+物品和 NPC 的字段也接受 `Item1`、`NPCHit1` 等原版音效名。自带音效会按事件位置衰减，不用在回调里手动播放。手动播放和自动绑定都需要带音频解码 API 的 TEFKernel。

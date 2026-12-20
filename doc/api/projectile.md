@@ -35,3 +35,5 @@ end
 
 属性直接写入原版 `Terraria.Projectile` 字段。`texture` 使用 PNG；`frames` 设置竖排动画帧数。
 物品的 `shoot` 可引用弹幕名。
+
+`kill_sound` 可填 [音频文件名](audio.md#自动播放)，弹幕销毁时播放。

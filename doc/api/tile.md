@@ -35,3 +35,5 @@ end
 
 图格属性会写入原版 `Terraria.Tile` 设置。动态掉落可用 `on_drop(x, y)` 返回 `物品名, 数量`；
 返回 `false` 可取消掉落。
+
+`interact_sound` 可填 [音频文件名](audio.md#自动播放)，在 `on_interact` 返回 `true` 后播放。

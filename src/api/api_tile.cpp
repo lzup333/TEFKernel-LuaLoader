@@ -140,6 +140,7 @@ struct LuaTileEntry {
     std::vector<std::string> adj_names;
     int on_drop_ref = LUA_NOREF;
     int on_interact_ref = LUA_NOREF;
+    BoundSoundPtr interact_sound;
     std::map<int, std::string> lang; // culture -> map name
     bool registered = false;
 };
@@ -324,6 +325,8 @@ static bool lua_tile_on_interact(terraria_tile_handle_t *tile, int x, int y, int
         LOG_ERROR("[mod.tile.on_interact] {}", lua_tostring(L, -1) ? lua_tostring(L, -1) : "<non-string error>");
     const bool handled = ok && lua_toboolean(L, -1);
     lua_pop(L, 1);
+    if (handled)
+        play_bound_sound(e->interact_sound, x * 16.0f + 8.0f, y * 16.0f + 8.0f);
     return handled;
 }
 
@@ -458,7 +461,7 @@ static int l_tile_register(lua_State *L) {
         "no_fail", "no_attach", "table", "lava_death", "water_death", "shine",
         "spelunker", "bouncy", "blend_all", "lava_immune_object", "dust_type",
         "hit_sound", "drop", "drop_stack", "on_drop", "merge_with", "adj_tiles",
-        "light", "map_color", "language", "on_interact", "container", "container_slots",
+        "light", "map_color", "language", "on_interact", "interact_sound", "container", "container_slots",
     };
     validate_content_keys(L, 1, "mod.tile.register", tile_name.c_str(), allowed,
                           sizeof(allowed) / sizeof(allowed[0]));
@@ -675,6 +678,10 @@ static int l_tile_register(lua_State *L) {
         e->on_interact_ref = luaL_ref(L, LUA_REGISTRYINDEX);
         e->tile.interactable = true;
         e->tile.tile_ops.on_interact = lua_tile_on_interact;
+        lua_getfield(L, 1, "interact_sound");
+        if (lua_type(L, -1) == LUA_TSTRING)
+            e->interact_sound = load_bound_sound(L, lua_tostring(L, -1));
+        lua_pop(L, 1);
     } else {
         lua_pop(L, 1);
     }

@@ -23,6 +23,7 @@ struct LuaProjectileEntry {
     std::vector<LuaItemFieldValue> defaults;
     int ai_ref;
     int on_kill_ref;
+    BoundSoundPtr kill_sound;
     int hit_npc_ref;
     int hit_player_ref;
     int tile_collide_ref;
@@ -65,7 +66,14 @@ static void lua_projectile_ai(terraria_projectile_handle_t *current, const patch
 /// Projectile.Kill 回调：调用 Lua 的 on_kill(p)。
 static void lua_projectile_on_kill(terraria_projectile_handle_t *current, const patch_handle_t inst) {
     LuaProjectileEntry *e = projectile_from_handle(current);
-    if (!e || !inst || e->on_kill_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
+    if (!e || !inst)
+        return;
+    if (e->kill_sound) {
+        static const auto type = patchlib_type_get_type("Terraria", "Projectile");
+        static const auto position = resolve_bound_sound_field(type);
+        play_entity_sound(e->kill_sound, inst, position);
+    }
+    if (e->on_kill_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return;
     lua_State *L = e->L;
     lualoader::StateLock state_lock(L);
@@ -218,7 +226,7 @@ static int l_projectile_register(lua_State *L) {
 
     static const char *const metadata[] = {
         "name", "texture", "no_ai", "vanilla_ai", "frames", "ai",
-        "on_kill", "kill", "on_hit_npc", "hit_npc", "on_hit_player",
+        "on_kill", "kill", "kill_sound", "on_hit_npc", "hit_npc", "on_hit_player",
         "hit_player", "on_tile_collide", "tile_collide",
     };
     read_flat_content_fields(L, 1, "Projectile", "mod.projectile.register",
@@ -299,7 +307,12 @@ static int l_projectile_register(lua_State *L) {
     e->projectile.projectile_ops.set_defaults = lua_projectile_set_defaults;
     e->projectile.projectile_ops.ai = (e->ai_ref != LUA_NOREF) ? lua_projectile_ai : nullptr;
     e->projectile.projectile_ops.get_texture = lua_projectile_get_texture;
-    e->projectile.projectile_ops.on_kill = (e->on_kill_ref != LUA_NOREF) ? lua_projectile_on_kill : nullptr;
+    lua_getfield(L, 1, "kill_sound");
+    if (lua_type(L, -1) == LUA_TSTRING)
+        e->kill_sound = load_bound_sound(L, lua_tostring(L, -1));
+    lua_pop(L, 1);
+    e->projectile.projectile_ops.on_kill =
+        (e->kill_sound || e->on_kill_ref != LUA_NOREF) ? lua_projectile_on_kill : nullptr;
     e->projectile.projectile_ops.on_hit_npc = (e->hit_npc_ref != LUA_NOREF) ? lua_projectile_hit_npc : nullptr;
     e->projectile.projectile_ops.on_hit_player = (e->hit_player_ref != LUA_NOREF) ? lua_projectile_hit_player : nullptr;
     e->projectile.projectile_ops.on_tile_collide =

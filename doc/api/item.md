@@ -34,7 +34,7 @@ end
 | `language` | 名称和提示文字 |
 | `tooltip` | 是否显示提示文字 |
 | `sacrifice` | 研究所需数量 |
-| `use_sound` | 原版音效名，如 `Item1` |
+| `use_sound` | 原版音效名（如 `Item1`）或 [音频文件名](audio.md#自动播放) |
 | `shoot` | 原版弹幕 ID 或自定义弹幕完整名称 |
 | `create_tile` | 原版图格 ID 或自定义图格完整名称 |
 | `prefixes` | 词缀池：`melee`、`spear`、`ranged`、`magic`、`summon`、`thrown`、`accessory` |

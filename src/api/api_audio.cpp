@@ -10,12 +10,12 @@
  *        mod.audio.pause/resume/stop(id) / set_volume(id, v) / is_playing(id)
  *        mod.audio.set_master_volume(v)
  *
- * 内核 audio_manager 只接收 PCM；这里负责解 WAV 并转成 float32。
+ * 音频解码、混音和音源内存由内核管理。
  *******************************************************************************/
 
 #include "api_internal.hpp"
 
-#include <cmath>
+#include <iterator>
 #include <new>
 #include <filesystem>
 #include <fstream>
@@ -27,26 +27,14 @@ namespace {
 
 constexpr const char *AUDIO_METATABLE = "LuaLoader.Audio";
 
-struct LuaAudio {
-    terraria_audio_t audio;
-    std::vector<float> pcm;
-    std::string source_path;
-    bool registered = false;
-};
+using LuaAudio = BoundSoundPtr;
 
 LuaAudio *check_audio(lua_State *L, int idx) {
     return static_cast<LuaAudio *>(luaL_checkudata(L, idx, AUDIO_METATABLE));
 }
 
 int audio_gc(lua_State *L) {
-    auto *a = static_cast<LuaAudio *>(luaL_checkudata(L, 1, AUDIO_METATABLE));
-    if (!a) return 0;
-    if (a->registered && terraria_audio_manager_unregister) {
-        terraria_audio_manager_stop_all(&a->audio);
-        terraria_audio_manager_unregister(&a->audio);
-        a->registered = false;
-    }
-    a->~LuaAudio();
+    check_audio(L, 1)->~LuaAudio();
     return 0;
 }
 
@@ -78,94 +66,6 @@ std::string resolve_audio_path(const lua_mod_handle_t *handle, const std::string
     return {};
 }
 
-uint32_t le32(const unsigned char *p) {
-    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) |
-           ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
-}
-uint16_t le16(const unsigned char *p) {
-    return (uint16_t) ((uint16_t) p[0] | ((uint16_t) p[1] << 8));
-}
-
-bool decode_wav(const std::string &path, std::vector<float> &out,
-                int &sample_rate, int &channels) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    std::vector<unsigned char> buf((std::istreambuf_iterator<char>(f)),
-                                   std::istreambuf_iterator<char>());
-    if (buf.size() < 12) return false;
-    if (std::memcmp(buf.data(), "RIFF", 4) != 0 ||
-        std::memcmp(buf.data() + 8, "WAVE", 4) != 0)
-        return false;
-
-    int format = 0, bits = 0;
-    const unsigned char *data = nullptr;
-    size_t data_size = 0;
-
-    size_t pos = 12;
-    while (pos + 8 <= buf.size()) {
-        const unsigned char *chunk = buf.data() + pos;
-        const uint32_t chunk_size = le32(chunk + 4);
-        const unsigned char *body = chunk + 8;
-        if (pos + 8 + chunk_size > buf.size()) break;
-
-        if (std::memcmp(chunk, "fmt ", 4) == 0 && chunk_size >= 16) {
-            format = le16(body + 0);
-            channels = le16(body + 2);
-            sample_rate = (int) le32(body + 4);
-            bits = le16(body + 14);
-        } else if (std::memcmp(chunk, "data", 4) == 0) {
-            data = body;
-            data_size = chunk_size;
-        }
-
-        pos += 8 + chunk_size + (chunk_size & 1u);
-    }
-
-    if (!data || data_size == 0 || channels <= 0 || sample_rate <= 0)
-        return false;
-    if (!((format == 1 && (bits == 8 || bits == 16 || bits == 24 || bits == 32)) ||
-          (format == 3 && bits == 32)))
-        return false;
-
-    const int bytes = bits / 8;
-    const size_t frame_bytes = (size_t) bytes * (size_t) channels;
-    if (frame_bytes == 0) return false;
-    const size_t frames = data_size / frame_bytes;
-    out.clear();
-    out.reserve(frames * (size_t) channels);
-
-    for (size_t i = 0; i < frames; ++i) {
-        const unsigned char *p = data + i * frame_bytes;
-        for (int c = 0; c < channels; ++c, p += bytes) {
-            float v = 0.0f;
-            if (format == 3 && bits == 32) {
-                float tmp = 0.0f;
-                std::memcpy(&tmp, p, 4);
-                v = tmp;
-            } else if (bits == 8) {
-                v = ((float) p[0] - 128.0f) / 128.0f;
-            } else if (bits == 16) {
-                int16_t tmp = 0;
-                std::memcpy(&tmp, p, 2);
-                v = (float) tmp / 32768.0f;
-            } else if (bits == 24) {
-                int32_t tmp = (int32_t) ((uint32_t) p[0] << 8 |
-                                         (uint32_t) p[1] << 16 |
-                                         (uint32_t) p[2] << 24) >> 8;
-                v = (float) tmp / 8388608.0f;
-            } else {
-                int32_t tmp = 0;
-                std::memcpy(&tmp, p, 4);
-                v = (float) ((double) tmp / 2147483648.0);
-            }
-            if (v > 1.0f) v = 1.0f;
-            if (v < -1.0f) v = -1.0f;
-            out.push_back(v);
-        }
-    }
-    return !out.empty();
-}
-
 } // namespace
 
 patch_handle_t resolve_vanilla_sound(const char *name) {
@@ -181,16 +81,87 @@ patch_handle_t resolve_vanilla_sound(const char *name) {
     return style;
 }
 
-int l_audio_load(lua_State *L) {
-    const char *rel = luaL_checkstring(L, 1);
-    lua_mod_handle_t *handle = get_handle(L);
-    const std::string path = resolve_audio_path(handle, rel);
-    if (path.empty()) {
-        lua_pushnil(L);
-        lua_pushfstring(L, "找不到音频文件: %s", rel);
-        return 2;
+// 内核拥有已解码的素材。手动播放对象和内容绑定共用这个释放入口。
+struct BoundSound {
+    terraria_audio_t *audio;
+
+    explicit BoundSound(terraria_audio_t *source) : audio(source) {}
+    ~BoundSound() { terraria_audio_manager_free_decoded(audio); }
+};
+
+bool is_sound_file(const std::string &name) {
+    const std::filesystem::path path(name);
+    return path.has_extension() || path.has_parent_path();
+}
+
+static BoundSoundPtr load_sound(lua_State *L, const char *name, bool looping, float volume,
+                                const char **error) {
+    if (!terraria_audio_manager_decode || !terraria_audio_manager_free_decoded) {
+        *error = "当前 TEFKernel 不支持音频文件解码";
+        return {};
     }
 
+    const auto path = resolve_audio_path(get_handle(L), name);
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        *error = "无法打开音频文件";
+        return {};
+    }
+
+    const std::vector<char> bytes((std::istreambuf_iterator<char>(file)),
+                                  std::istreambuf_iterator<char>());
+    auto *audio = terraria_audio_manager_decode(bytes.data(), bytes.size(), looping, volume);
+    if (!audio) {
+        *error = "无法解码音频文件（支持 WAV、MP3 和 FLAC）";
+        return {};
+    }
+
+    // 先接管内核句柄，即使分配 C++ 对象失败也能释放音源。
+    std::unique_ptr<terraria_audio_t, decltype(terraria_audio_manager_free_decoded)>
+        owned(audio, terraria_audio_manager_free_decoded);
+    auto sound = std::make_shared<BoundSound>(owned.get());
+    owned.release();
+    return sound;
+}
+
+BoundSoundPtr load_bound_sound(lua_State *L, const char *name) {
+    const char *error = nullptr;
+    auto sound = load_sound(L, name, false, 1.0f, &error);
+    if (!sound)
+        LOG_WARN("[mod.audio] Cannot load {}: {}", name, error);
+    return sound;
+}
+
+patch_handle_t resolve_bound_sound_field(patch_handle_t entity_type) {
+    return patchlib_is_valid(entity_type)
+               ? patchlib_type_get_field(entity_type, "position") : PATCH_NULL;
+}
+
+void play_bound_sound(const BoundSoundPtr &sound, float x, float y) {
+    if (!sound || !terraria_audio_manager_play_at)
+        return;
+
+    static const auto main_type = patchlib_type_get_type("Terraria", "Main");
+    static const auto dedicated = patchlib_is_valid(main_type)
+                                      ? patchlib_type_get_field(main_type, "dedServ") : PATCH_NULL;
+    bool server = false;
+    if (patchlib_is_valid(dedicated))
+        patchlib_field_get_value(dedicated, PATCH_NULL, &server);
+    if (!server)
+        terraria_audio_manager_play_at(sound->audio, 1.0f, 1.0f, x, y);
+}
+
+void play_entity_sound(const BoundSoundPtr &sound, patch_handle_t entity, patch_handle_t position) {
+    if (!sound || !patchlib_is_valid(entity) || !patchlib_is_valid(position))
+        return;
+
+    float xy[2]{};
+    patchlib_field_get_value(position, entity, xy);
+    play_bound_sound(sound, xy[0], xy[1]);
+}
+
+int l_audio_load(lua_State *L) {
+    const char *rel = luaL_checkstring(L, 1);
     bool looping = false;
     float volume = 1.0f;
     if (lua_istable(L, 2)) {
@@ -203,51 +174,28 @@ int l_audio_load(lua_State *L) {
         lua_pop(L, 1);
     }
 
-    std::vector<float> pcm;
-    int rate = 0, channels = 0;
-    if (!decode_wav(path, pcm, rate, channels)) {
-        lua_pushnil(L);
-        lua_pushfstring(L, "不支持的音频格式（目前仅 WAV PCM/float）: %s", rel);
-        return 2;
-    }
-
-    auto *ud = static_cast<LuaAudio *>(
-            lua_newuserdatauv(L, sizeof(LuaAudio), 0));
+    auto *ud = static_cast<LuaAudio *>(lua_newuserdatauv(L, sizeof(LuaAudio), 0));
     new (ud) LuaAudio();
-    ud->pcm = std::move(pcm);
-    ud->source_path = path;
-    ud->audio = {};
-    ud->audio.source_name = ud->source_path.c_str();
-    ud->audio.sample_rate = rate;
-    ud->audio.channels = channels;
-    ud->audio.format = 5; /* ma_format_f32 */
-    ud->audio.pcm_data = ud->pcm.data();
-    ud->audio.pcm_frames = (unsigned long long) (ud->pcm.size() / (size_t) channels);
-    ud->audio.looping = looping;
-    ud->audio.volume = volume > 0.0f ? volume : 1.0f;
+    luaL_setmetatable(L, AUDIO_METATABLE);
 
-    luaL_getmetatable(L, AUDIO_METATABLE);
-    lua_setmetatable(L, -2);
-
-    if (!terraria_audio_manager_register ||
-        !terraria_audio_manager_register(&ud->audio)) {
+    const char *error = nullptr;
+    *ud = load_sound(L, rel, looping, volume, &error);
+    if (!*ud) {
         lua_pop(L, 1);
         lua_pushnil(L);
-        lua_pushstring(L, "audio_manager_register 失败");
+        lua_pushfstring(L, "%s: %s", error, rel);
         return 2;
     }
-    ud->registered = true;
-    LOG_INFO("[mod.audio] loaded {} ({} Hz, {} ch, {} frames)",
-             path, rate, channels, (unsigned long long) ud->audio.pcm_frames);
+
     return 1;
 }
 
 int l_audio_play(lua_State *L) {
     LuaAudio *a = check_audio(L, 1);
-    if (!a || !a->registered) return 0;
+    if (!*a) return 0;
     const float volume = lua_isnumber(L, 2) ? (float) lua_tonumber(L, 2) : -1.0f;
     const float pitch = lua_isnumber(L, 3) ? (float) lua_tonumber(L, 3) : 1.0f;
-    const int id = terraria_audio_manager_play(&a->audio, volume, pitch);
+    const int id = terraria_audio_manager_play((*a)->audio, volume, pitch);
     if (id < 0) {
         lua_pushnil(L);
         return 1;
@@ -258,12 +206,12 @@ int l_audio_play(lua_State *L) {
 
 int l_audio_play_at(lua_State *L) {
     LuaAudio *a = check_audio(L, 1);
-    if (!a || !a->registered) return 0;
+    if (!*a) return 0;
     const float x = (float) luaL_checknumber(L, 2);
     const float y = (float) luaL_checknumber(L, 3);
     const float volume = lua_isnumber(L, 4) ? (float) lua_tonumber(L, 4) : -1.0f;
     const float pitch = lua_isnumber(L, 5) ? (float) lua_tonumber(L, 5) : 1.0f;
-    const int id = terraria_audio_manager_play_at(&a->audio, volume, pitch, x, y);
+    const int id = terraria_audio_manager_play_at((*a)->audio, volume, pitch, x, y);
     if (id < 0) {
         lua_pushnil(L);
         return 1;
@@ -273,18 +221,14 @@ int l_audio_play_at(lua_State *L) {
 }
 
 int l_audio_stop_all(lua_State *L) {
-    LuaAudio *a = check_audio(L, 1);
-    if (a && a->registered) terraria_audio_manager_stop_all(&a->audio);
+    const auto *sound = check_audio(L, 1);
+    if (*sound)
+        terraria_audio_manager_stop_all((*sound)->audio);
     return 0;
 }
 
 int l_audio_unload(lua_State *L) {
-    LuaAudio *a = check_audio(L, 1);
-    if (a && a->registered) {
-        terraria_audio_manager_stop_all(&a->audio);
-        terraria_audio_manager_unregister(&a->audio);
-        a->registered = false;
-    }
+    check_audio(L, 1)->reset();
     return 0;
 }
 

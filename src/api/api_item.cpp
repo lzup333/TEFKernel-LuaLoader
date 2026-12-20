@@ -34,6 +34,7 @@ struct LuaItemEntry {
     bool tex_tried;
     int prefix_class; // 0=不可重铸；见 mod.item.register 的 prefixes
     std::map<int, std::pair<std::string, std::string>> lang;
+    BoundSoundPtr use_wav;
     patch_handle_t use_sound; // SoundID.ItemN 的 LegacySoundStyle 对象
     std::string deferred_shoot_name; // 顶层 shoot 写成弹幕名时，SetDefaults 阶段解析
     patch_handle_t f_shoot;          // Item.shoot 字段（延迟解析用）
@@ -197,7 +198,7 @@ static void lua_item_set_defaults(terraria_item_handle_t *current, const patch_h
 
     /* use_sound：每次 SetDefaults 都重新写，避免原版/其它 Mod 把它覆盖掉。
      * UseSound 是 LegacySoundStyle 引用字段，直接放 SoundID.ItemN 的对象。 */
-    if (patchlib_is_valid(e->use_sound)) {
+    if (e->use_wav || patchlib_is_valid(e->use_sound)) {
         static patch_handle_t f_use_sound = PATCH_NULL;
         static patch_handle_t item_cls = PATCH_NULL;
         if (!patchlib_is_valid(f_use_sound)) {
@@ -215,7 +216,14 @@ static void lua_item_set_defaults(terraria_item_handle_t *current, const patch_h
 /// Item.UseItem 回调：调用 Lua 的 mod.item.use(player, item)。
 static void lua_item_use(terraria_item_handle_t *current, patch_handle_t player, patch_handle_t item) {
     LuaItemEntry *e = item_from_handle(current);
-    if (!e || e->use_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
+    if (!e)
+        return;
+    if (e->use_wav) {
+        static const auto player_type = patchlib_type_get_type("Terraria", "Player");
+        static const auto position = resolve_bound_sound_field(player_type);
+        play_entity_sound(e->use_wav, player, position);
+    }
+    if (e->use_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return;
     lua_State *L = e->L;
     lualoader::StateLock state_lock(L);
@@ -542,26 +550,13 @@ static int l_item_register(lua_State *L) {
     }
     lua_pop(L, 1);
 
-    // use_sound：SoundID 里的字段名，例如 "Item1" / "Item2" / "Item14"
     lua_getfield(L, 1, "use_sound");
     if (lua_type(L, -1) == LUA_TSTRING) {
-        const char *sname = lua_tostring(L, -1);
-        patch_handle_t sound_cls = patchlib_type_get_type("Terraria.ID", "SoundID");
-        if (patchlib_is_valid(sound_cls)) {
-            patch_handle_t sfield = patchlib_type_get_field(sound_cls, sname);
-            if (patchlib_is_valid(sfield)) {
-                patch_handle_t snd = PATCH_NULL;
-                patchlib_field_get_value(sfield, PATCH_NULL, &snd);
-                if (patchlib_is_valid(snd))
-                    e->use_sound = snd;
-                else
-                    LOG_WARN("[mod.item] {}: SoundID.{} 是 null", item_name, sname);
-                patchlib_free(sfield);
-            } else {
-                LOG_WARN("[mod.item] {}: 找不到 SoundID.{}", item_name, sname);
-            }
-            patchlib_free(sound_cls);
-        }
+        const std::string name = lua_tostring(L, -1);
+        if (is_sound_file(name))
+            e->use_wav = load_bound_sound(L, name.c_str());
+        else
+            e->use_sound = resolve_vanilla_sound(name.c_str());
     }
     lua_pop(L, 1);
 
@@ -775,7 +770,7 @@ static int l_item_register(lua_State *L) {
     e->item.item_ops.init_static = nullptr;
     e->item.item_ops.set_defaults = lua_item_set_defaults;
     e->item.item_ops.can_use = (e->can_use_ref != LUA_NOREF) ? lua_item_can_use : nullptr;
-    e->item.item_ops.use = (e->use_ref != LUA_NOREF) ? lua_item_use : nullptr;
+    e->item.item_ops.use = (e->use_wav || e->use_ref != LUA_NOREF) ? lua_item_use : nullptr;
     e->item.item_ops.get_texture = lua_item_get_texture;
 
     if (e->equip_slot_index >= 0) {

@@ -60,6 +60,8 @@ struct LuaNpcEntry {
     std::vector<unsigned char> boss_head_pixels;
     int boss_head_w, boss_head_h;
     bool boss_head_tried;
+    BoundSoundPtr hit_wav;
+    BoundSoundPtr death_wav;
     patch_handle_t hit_sound;
     patch_handle_t death_sound;
     bool registered;
@@ -74,6 +76,79 @@ static LuaNpcEntry *npc_from_handle(terraria_npc_handle_t *h) {
     return reinterpret_cast<LuaNpcEntry *>(h);
 }
 
+static patch_hook_id_t npc_strike_hook = PATCH_HOOK_INVALID_ID;
+static patch_hook_id_t npc_death_hook = PATCH_HOOK_INVALID_ID;
+static patch_handle_t npc_sound_type_field = PATCH_NULL;
+static patch_handle_t npc_sound_life_field = PATCH_NULL;
+static patch_handle_t npc_sound_active_field = PATCH_NULL;
+static patch_handle_t npc_sound_class = PATCH_NULL;
+static std::unordered_map<int, LuaNpcEntry *> npc_sound_entries;
+
+// 按当前游戏类型查询，只处理本加载器登记了 WAV 的 NPC。
+static LuaNpcEntry *npc_sound_entry(patch_handle_t instance) {
+    if (!instance)
+        return nullptr;
+    int type = -1;
+    patchlib_field_get_value(npc_sound_type_field, instance, &type);
+    const auto found = npc_sound_entries.find(type);
+    return found == npc_sound_entries.end() ? nullptr : found->second;
+}
+
+static void npc_strike_sound(patch_handle_t instance, void **, void *result,
+                             const patch_method_signature_t *) {
+    if (!result || *static_cast<const int *>(result) <= 0)
+        return;
+    auto *entry = npc_sound_entry(instance);
+    if (entry)
+        play_entity_sound(entry->hit_wav, instance, entry->f_pos);
+}
+
+static bool npc_death_sound(patch_handle_t instance, void **, const patch_method_signature_t *, void *) {
+    auto *entry = npc_sound_entry(instance);
+    if (entry && entry->death_wav) {
+        bool active = false;
+        int life = 0;
+        patchlib_field_get_value(npc_sound_active_field, instance, &active);
+        patchlib_field_get_value(npc_sound_life_field, instance, &life);
+        if (active && life <= 0)
+            play_entity_sound(entry->death_wav, instance, entry->f_pos);
+    }
+    return false;
+}
+
+static bool ensure_npc_sound_hooks(bool hit, bool death) {
+    if (!patchlib_is_valid(npc_sound_class)) {
+        npc_sound_class = patchlib_type_get_type("Terraria", "NPC");
+        if (!patchlib_is_valid(npc_sound_class))
+            return false;
+        npc_sound_type_field = patchlib_type_get_field(npc_sound_class, "type");
+        npc_sound_life_field = patchlib_type_get_field(npc_sound_class, "life");
+        npc_sound_active_field = patchlib_type_get_field(npc_sound_class, "active");
+    }
+    if (!patchlib_is_valid(npc_sound_type_field))
+        return false;
+
+    if (hit && npc_strike_hook == PATCH_HOOK_INVALID_ID) {
+        const auto method = patchlib_type_get_method_by_param_count(npc_sound_class, "StrikeNPC_Inner", 6);
+        if (patchlib_is_valid(method))
+            npc_strike_hook = patchlib_install_prepost_hook(method, nullptr, npc_strike_sound);
+        patchlib_free(method);
+    }
+    if (death && npc_death_hook == PATCH_HOOK_INVALID_ID &&
+        patchlib_is_valid(npc_sound_life_field) && patchlib_is_valid(npc_sound_active_field)) {
+        const auto method = patchlib_type_get_method_by_param_count(npc_sound_class, "checkDead", 0);
+        if (patchlib_is_valid(method))
+            npc_death_hook = patchlib_install_prepost_hook(method, npc_death_sound, nullptr);
+        patchlib_free(method);
+    }
+    return (!hit || npc_strike_hook != PATCH_HOOK_INVALID_ID) &&
+           (!death || npc_death_hook != PATCH_HOOK_INVALID_ID);
+}
+
+static void bind_npc_sounds(terraria_npc_handle_t *npc) {
+    npc_sound_entries[npc->runtime_id] = npc_from_handle(npc);
+}
+
 /// NPC.SetDefaults 回调：写入默认字段，并调用可选的 Lua defaults(npc)。
 static void lua_npc_set_defaults(terraria_npc_handle_t *current, patch_handle_t inst) {
     LuaNpcEntry *e = npc_from_handle(current);
@@ -82,22 +157,21 @@ static void lua_npc_set_defaults(terraria_npc_handle_t *current, patch_handle_t 
     for (const auto &d : e->defaults)
         if (patchlib_is_valid(d.field))
             item_field_write(d.field, inst, d.type, &d.value);
-    if (patchlib_is_valid(e->hit_sound) || patchlib_is_valid(e->death_sound)) {
+    if (e->hit_wav || e->death_wav || patchlib_is_valid(e->hit_sound) || patchlib_is_valid(e->death_sound)) {
         static patch_handle_t f_hit = PATCH_NULL;
         static patch_handle_t f_death = PATCH_NULL;
         static bool resolved = false;
         if (!resolved) {
-            patch_handle_t cls = patchlib_type_get_type("Terraria", "NPC");
+            static const auto cls = patchlib_type_get_type("Terraria", "NPC");
             if (patchlib_is_valid(cls)) {
                 f_hit = patchlib_type_get_field(cls, "HitSound");
                 f_death = patchlib_type_get_field(cls, "DeathSound");
-                patchlib_free(cls);
             }
             resolved = true;
         }
-        if (patchlib_is_valid(e->hit_sound) && patchlib_is_valid(f_hit))
+        if ((e->hit_wav || patchlib_is_valid(e->hit_sound)) && patchlib_is_valid(f_hit))
             patchlib_field_set_value(f_hit, inst, &e->hit_sound);
-        if (patchlib_is_valid(e->death_sound) && patchlib_is_valid(f_death))
+        if ((e->death_wav || patchlib_is_valid(e->death_sound)) && patchlib_is_valid(f_death))
             patchlib_field_set_value(f_death, inst, &e->death_sound);
     }
 }
@@ -255,6 +329,18 @@ static void ensure_npc_language_hook() {
 }
 
 void shutdown_npc_hooks() {
+    for (auto *hook : {&npc_strike_hook, &npc_death_hook}) {
+        if (*hook != PATCH_HOOK_INVALID_ID) {
+            patchlib_uninstall_hook(*hook);
+            *hook = PATCH_HOOK_INVALID_ID;
+        }
+    }
+    npc_sound_entries.clear();
+    for (auto *field : {&npc_sound_type_field, &npc_sound_life_field, &npc_sound_active_field, &npc_sound_class}) {
+        patchlib_free(*field);
+        *field = PATCH_NULL;
+    }
+
     if (!g_npc_lang_hooked)
         return;
     if (terraria_language_manager_unregister_callback)
@@ -690,13 +776,23 @@ static int l_npc_register(lua_State *L) {
     lua_pop(L, 1);
 
     lua_getfield(L, 1, "hit_sound");
-    if (lua_type(L, -1) == LUA_TSTRING)
-        e->hit_sound = resolve_vanilla_sound(lua_tostring(L, -1));
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        const std::string name = lua_tostring(L, -1);
+        if (is_sound_file(name))
+            e->hit_wav = load_bound_sound(L, name.c_str());
+        else
+            e->hit_sound = resolve_vanilla_sound(name.c_str());
+    }
     lua_pop(L, 1);
 
     lua_getfield(L, 1, "death_sound");
-    if (lua_type(L, -1) == LUA_TSTRING)
-        e->death_sound = resolve_vanilla_sound(lua_tostring(L, -1));
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        const std::string name = lua_tostring(L, -1);
+        if (is_sound_file(name))
+            e->death_wav = load_bound_sound(L, name.c_str());
+        else
+            e->death_sound = resolve_vanilla_sound(name.c_str());
+    }
     lua_pop(L, 1);
 
     e->npc.parent_modloader_id = LUALOADER_PKG_ID;
@@ -705,7 +801,13 @@ static int l_npc_register(lua_State *L) {
     e->npc.runtime_id = -1;
     e->npc.ai_after_vanilla = vanilla_ai;
     e->npc.npc_ops.early_init = nullptr;
-    e->npc.npc_ops.init_static = nullptr;
+    if ((e->hit_wav || e->death_wav) &&
+        !ensure_npc_sound_hooks(static_cast<bool>(e->hit_wav), static_cast<bool>(e->death_wav))) {
+        LOG_WARN("[mod.npc] Cannot install custom sound hooks for {}", npc_name);
+        e->hit_wav.reset();
+        e->death_wav.reset();
+    }
+    e->npc.npc_ops.init_static = (e->hit_wav || e->death_wav) ? bind_npc_sounds : nullptr;
     e->npc.npc_ops.set_defaults = lua_npc_set_defaults;
     e->npc.npc_ops.ai = (e->ai_ref != LUA_NOREF) ? lua_npc_ai : nullptr;
     e->npc.npc_ops.get_texture = lua_npc_get_texture;
@@ -730,6 +832,8 @@ static int l_npc_register(lua_State *L) {
             terraria_npc_manager_unregister_npc(&e->npc);
         luaL_unref(L, LUA_REGISTRYINDEX, e->can_move_in_ref);
         LOG_ERROR("[mod.npc] {}: 注册失败", npc_name);
+        patchlib_free(e->hit_sound);
+        patchlib_free(e->death_sound);
         if (e->ai_ref != LUA_NOREF)
             luaL_unref(L, LUA_REGISTRYINDEX, e->ai_ref);
         if (e->on_death_ref != LUA_NOREF)
@@ -807,6 +911,8 @@ void unregister_npcs(lua_mod_handle_t *handle) {
             continue;
         if (!e->lang.empty())
             lang_changed = true;
+        if (e->hit_wav || e->death_wav)
+            npc_sound_entries.erase(e->npc.runtime_id);
         if (e->registered)
             terraria_npc_manager_unregister_npc(&e->npc);
         if (patchlib_is_valid(e->hit_sound)) patchlib_free(e->hit_sound);

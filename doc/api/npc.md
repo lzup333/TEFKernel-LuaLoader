@@ -42,3 +42,5 @@ mod.npc.spawn("lzup333.lualoader:example.mod:green_slime", x, y)
 ```
 
 坐标是世界坐标。自定义 NPC 使用 `loader_id:mod_id:name`。
+
+`hit_sound` 和 `death_sound` 可填原版音效名或 [音频文件名](audio.md#自动播放)。

@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -169,6 +170,14 @@ void add_recipe(lua_State *L);
 void add_item(lua_State *L);
 void add_audio(lua_State *L);
 patch_handle_t resolve_vanilla_sound(const char *name);
+
+struct BoundSound;
+using BoundSoundPtr = std::shared_ptr<BoundSound>;
+bool is_sound_file(const std::string &name);
+BoundSoundPtr load_bound_sound(lua_State *L, const char *name);
+patch_handle_t resolve_bound_sound_field(patch_handle_t entity_type);
+void play_bound_sound(const BoundSoundPtr &sound, float x, float y);
+void play_entity_sound(const BoundSoundPtr &sound, patch_handle_t entity, patch_handle_t position);
 void add_projectile(lua_State *L);
 void add_buff(lua_State *L);
 void add_npc(lua_State *L);
