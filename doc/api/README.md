@@ -1,21 +1,29 @@
-# LuaLoader API 参考
+# LuaLoader API
 
-用 Lua 写 Mod；每个 Mod 跑在独立的 Lua 状态机里，通过全局表 `mod` 访问一切能力。
+每个 Mod 有独立的 Lua 环境。全局变量 `mod` 提供加载器功能。当前只支持 schema 3，
+入口和生命周期函数直接写在 `main.lua` 顶层。
 
-## 章节
+## 开始
 
-| 章节 | 内容 |
-| --- | --- |
-| [快速开始](getting-started.md) | 目录结构、`Info.json` / `luamod.json` / `Manifest.json`、生命周期 |
-| [`mod` 表](mod.md) | `mod.id`、日志、文件读写 |
-| [`mod.patch`](patch.md) | 取类型/字段、数组、容器、Hook、句柄生命周期 |
-| [`mod.item`](item.md) | 自定义物品注册与回调 |
-| [`mod.projectile`](projectile.md) | 自定义弹幕注册与回调 |
-| [`mod.npc`](npc.md) | 自定义 NPC 注册、AI、掉落、图鉴 |
-| [`mod.tile`](tile.md) | 自定义图格、掉落、交互 |
-| [`mod.buff`](buff.md) | 自定义 Buff、原生 Buff 栏、语言与存档 |
-| [`mod.recipe`](recipe.md) | 添加任意配方 |
-| [`mod.controls`](controls.md) | 原生按键绑定 |
-| [`mod.net`](net.md) | 联机同步辅助 |
-| [常见陷阱](pitfalls.md) | 容易踩坑的行为与约束 |
+- [创建并打包 Mod](getting-started.md)
+- [入口、生命周期和内容注册规则](schema-3.md)
+- [日志、文件和存档](mod.md)
+- [常见问题](pitfalls.md)
 
+## 开发功能
+
+| 功能 | 文档 |
+|---|---|
+| 物品 | [item.md](item.md) |
+| 弹幕 | [projectile.md](projectile.md) |
+| Buff | [buff.md](buff.md) |
+| NPC | [npc.md](npc.md) |
+| 图格 | [tile.md](tile.md) |
+| 配方 | [recipe.md](recipe.md) |
+| 按键和触摸按钮 | [controls.md](controls.md) |
+| 联机消息 | [net.md](net.md) |
+| 自定义音效 | [audio.md](audio.md) |
+| 游戏内界面 | [../gui.md](../gui.md) |
+| PatchLib 反射与 Hook | [patch.md](patch.md) |
+
+内容在 `load()` 中注册。引用原版内容用数字 ID，自定义内容用 [完整名称](recipe.md#内容引用)。

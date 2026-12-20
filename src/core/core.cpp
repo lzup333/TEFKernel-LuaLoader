@@ -75,8 +75,7 @@ API_EXPORT const ml_ops_t *API_CALL ml_create() {
 
 namespace {
 
-constexpr int LUA_MOD_SCHEMA_VERSION = 2;
-constexpr int LUA_MOD_API_VERSION = 2;
+
 patch_hook_id_t g_player_save_hook = PATCH_HOOK_INVALID_ID;
 
 void player_save_postfix(patch_handle_t instance, void **args, void *result,
@@ -149,10 +148,9 @@ void parse_runtime_manifest(const nlohmann::json &root, lualoader::lua_mod_handl
     reject_unknown_keys(root, {"schema_version", "entry", "api_version", "version", "multiplayer"},
                         "luamod.json");
 
-    if (require_positive_int(root, "schema_version", "luamod.json") != LUA_MOD_SCHEMA_VERSION)
-        throw std::invalid_argument("luamod.json: unsupported schema_version (expected 2)");
-    if (require_positive_int(root, "api_version", "luamod.json") != LUA_MOD_API_VERSION)
-        throw std::invalid_argument("luamod.json: unsupported api_version (expected 2)");
+    if (require_positive_int(root, "schema_version", "luamod.json") != 3 ||
+        require_positive_int(root, "api_version", "luamod.json") != 3)
+        throw std::invalid_argument("luamod.json: schema_version and api_version must both be 3");
 
     handle->entry = require_string(root, "entry", "luamod.json");
     const std::filesystem::path entry(handle->entry);
@@ -169,7 +167,6 @@ void parse_runtime_manifest(const nlohmann::json &root, lualoader::lua_mod_handl
     reject_unknown_keys(version, {"name", "code"}, "luamod.json.version");
     handle->info.version = require_string(version, "name", "luamod.json.version");
     handle->info.version_code = require_positive_int(version, "code", "luamod.json.version");
-    handle->info.api_version = LUA_MOD_API_VERSION;
 
     if (!root.contains("multiplayer") || !root.at("multiplayer").is_object())
         throw std::invalid_argument("luamod.json: 'multiplayer' must be an object");
@@ -186,7 +183,7 @@ void parse_runtime_manifest(const nlohmann::json &root, lualoader::lua_mod_handl
 ///
 /// 流程：
 ///   1. 校验 manifest/path，重复加载直接忽略
-///   2. 严格读取 schema v2 luamod.json；未知字段和旧格式直接拒绝
+///   2. 严格读取 schema 3 的 luamod.json；未知字段和旧格式直接拒绝
 ///   3. lua_engine::load 创建独立状态机并执行入口脚本
 ///   4. 成功后才放进 lua_mod_handles / 联机信息表
 ///
@@ -228,6 +225,8 @@ ml_result_t lualoader::core::load_mod(mod_manifest_t *mod_manifest) {
         handle->logs_dir = mod_manifest->logs_dir ? mod_manifest->logs_dir : "";
         bool multiplayer_safe = false;
         parse_runtime_manifest(json_data, handle, multiplayer_safe);
+
+
 
         std::string err;
         const std::string private_dir =
@@ -299,7 +298,7 @@ ml_result_t lualoader::core::unload_mod(mod_manifest_t *mod_manifest) {
     return ML_SUCCESS;
 }
 
-/// 依次调用所有 Mod 生命周期表的 on_gui(mod)（由 GUI 每帧渲染时调用）。
+/// 依次调用所有 Mod 的全局 on_gui(mod)（由 GUI 每帧渲染时调用）。
 void lualoader::core::call_all_on_gui() {
     for (auto &kv : lua_mod_handles) {
         lua_engine::call_on_gui(kv.second);
@@ -311,7 +310,48 @@ void lualoader::core::call_all_on_save() {
         lua_engine::call_on_save(kv.second);
 }
 
-/// 调用入口生命周期表的 init(mod)。
+namespace {
+
+patch_hook_id_t reset_effects_hook = PATCH_HOOK_INVALID_ID;
+patch_handle_t player_mana_field = nullptr;
+
+void reset_effects_postfix(patch_handle_t player, void **, void *, const patch_method_signature_t *) {
+    if (!player)
+        return;
+    for (const auto &entry : lualoader::core::lua_mod_handles) {
+        auto *handle = entry.second;
+        if (handle->initialized && handle->reset_effects_ref != LUA_NOREF)
+            lualoader::lua_engine::call_reset_effects(handle, player, player_mana_field);
+    }
+}
+
+bool install_reset_effects_hook() {
+    if (reset_effects_hook != PATCH_HOOK_INVALID_ID)
+        return true;
+
+    const auto player = patchlib_type_get_type("Terraria", "Player");
+    if (!patchlib_is_valid(player))
+        return false;
+
+    const auto method = patchlib_type_get_method_by_param_count(player, "ResetEffects", 0);
+    player_mana_field = patchlib_type_get_field(player, "statMana");
+    if (patchlib_is_valid(method) && patchlib_is_valid(player_mana_field) &&
+        patchlib_field_get_type(player_mana_field) == PATCH_INT32)
+        reset_effects_hook = patchlib_install_prepost_hook(method, nullptr, reset_effects_postfix);
+
+    patchlib_free(method);
+    patchlib_free(player);
+    if (reset_effects_hook != PATCH_HOOK_INVALID_ID)
+        return true;
+
+    patchlib_free(player_mana_field);
+    player_mana_field = nullptr;
+    return false;
+}
+
+} // namespace
+
+/// 调用入口脚本的全局 load()。
 /// 由内核在 load_mod 成功后调用。
 ml_result_t lualoader::core::init_mod(mod_manifest_t *mod_manifest) {
     if (!mod_manifest || !mod_manifest->mod_id)
@@ -324,7 +364,19 @@ ml_result_t lualoader::core::init_mod(mod_manifest_t *mod_manifest) {
         return ML_ERROR_NOT_FOUND;
     }
 
-    lua_engine::call_init(it->second);
+    auto *handle = it->second;
+    if (handle->reset_effects_ref != LUA_NOREF && !install_reset_effects_hook()) {
+        LOG_ERROR("Cannot install Player.ResetEffects for Lua mod {}", mod_manifest->mod_id);
+        return ML_ERROR;
+    }
+
+    if (handle->initialized)
+        return ML_SUCCESS;
+    if (!lua_engine::call_init(handle)) {
+        unload_mod(mod_manifest);
+        return ML_ERROR;
+    }
+    handle->initialized = true;
     LOG_INFO("Lua mod initialized: {}", mod_manifest->mod_id);
     return ML_SUCCESS;
 }
@@ -409,7 +461,7 @@ ml_result_t lualoader::core::init_ml(ml_entry_t *ml_entry) {
     }
 
 #ifdef LUALOADER_GUI
-    // 原生 GUI 对 Mod 永久开放：入口生命周期表定义 on_gui 的 Mod 都会被绘制。
+    // 原生 GUI 对 Mod 开放：定义全局 on_gui 的 Mod 都会被绘制。
     // 绘制走游戏自身的 XNA/Unity SpriteBatch。
     // 服务端（TerrariaServer）没有 GraphicsDevice / spriteBatch，
     // 安装 GUI 钩子会空指针崩溃，必须跳过。
@@ -430,6 +482,12 @@ ml_result_t lualoader::core::cleanup_ml(ml_entry_t *ml_entry) {
 
     terraria_net_set_mod_message_handler(nullptr);
     uninstall_player_save_hook();
+    if (reset_effects_hook != PATCH_HOOK_INVALID_ID) {
+        patchlib_uninstall_hook(reset_effects_hook);
+        reset_effects_hook = PATCH_HOOK_INVALID_ID;
+    }
+    patchlib_free(player_mana_field);
+    player_mana_field = nullptr;
     companion_save::shutdown();
 
 #ifdef LUALOADER_GUI

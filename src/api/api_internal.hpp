@@ -8,6 +8,7 @@
 #pragma once
 
 #include "lua_api.hpp"
+#include "tefkernel/terraria/content/content_api.h"
 #include "lua_state_lock.hpp"
 
 #include <cctype>
@@ -134,11 +135,9 @@ void validate_content_keys(lua_State *L, int table_index, const char *api_name,
 void item_field_write(patch_handle_t field, patch_handle_t inst, patch_type_t type, const void *value);
 void premultiply_alpha(unsigned char *buf, size_t sz);
 std::string resolve_item_image(const std::string &private_dir, const std::string &mod_dir, const std::string &rel);
-int find_item_runtime_id(const lua_mod_handle_t *owner, const std::string &name);
-
-/// 按 Mod + 名称查已分配的弹幕 runtime_id；未就绪返回 -1。
-int find_projectile_runtime_id(const lua_mod_handle_t *owner, const std::string &name);
-int find_tile_runtime_id(const lua_mod_handle_t *owner, const std::string &name);
+void require_content_registration(lua_State *L);
+const char *check_content_reference(lua_State *L, int index);
+int resolve_content_id(terraria_content_kind_t kind, const std::string &reference);
 int culture_from_lang_key(const char *key);
 std::string json_escape_str(const std::string &in);
 patch_handle_t create_texture_asset_from_png(const std::string &path, std::vector<unsigned char> &pixels,

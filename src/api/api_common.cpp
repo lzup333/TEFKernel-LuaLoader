@@ -1,6 +1,47 @@
 #include "api_internal.hpp"
+#include "core.hpp"
 
 namespace lualoader::lua_api {
+
+void require_content_registration(lua_State *L) {
+    const auto *handle = get_handle(L);
+    if (!handle || !handle->registering)
+        luaL_error(L, "Content must be registered inside load()");
+}
+
+// 引用必须明确指定加载器、Mod 和内容内部名。
+static bool is_content_reference(const std::string &reference) {
+    const auto first = reference.find(':');
+    if (first == 0 || first == std::string::npos)
+        return false;
+    const auto second = reference.find(':', first + 1);
+    return second != std::string::npos && second > first + 1 &&
+           second + 1 < reference.size() &&
+           reference.find(':', second + 1) == std::string::npos;
+}
+
+const char *check_content_reference(lua_State *L, int index) {
+    size_t length = 0;
+    const char *name = luaL_checklstring(L, index, &length);
+    if (std::strlen(name) != length || !is_content_reference(name))
+        luaL_error(L, "Expected content reference loader_id:mod_id:name");
+    return name;
+}
+
+int resolve_content_id(terraria_content_kind_t kind, const std::string &reference) {
+    if (!is_content_reference(reference) || !terraria_content_find)
+        return -1;
+
+    const auto first = reference.find(':');
+    const auto second = reference.find(':', first + 1);
+    const auto loader_id = reference.substr(0, first);
+    const auto mod_id = reference.substr(first + 1, second - first - 1);
+    terraria_content_info_t info{};
+    if (!terraria_content_find(kind, loader_id.c_str(), mod_id.c_str(),
+                               reference.c_str() + second + 1, &info))
+        return -1;
+    return info.runtime_id;
+}
 
 // ========================================================================
 // 基础工具

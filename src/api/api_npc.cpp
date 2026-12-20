@@ -13,7 +13,7 @@ namespace lualoader::lua_api {
 //     width=32, height=32, lifeMax=100, damage=10,
 //     language = { en = { name = "My Slime", bestiary = "..." }, zh = { ... } },
 //     ai       = function(npc) end,
-//   } -> runtime_id | nil
+//   } -> true | nil
 //
 //   mod.npc.spawn("my_slime", x, y)
 // ========================================================================
@@ -63,7 +63,6 @@ struct LuaNpcEntry {
     patch_handle_t hit_sound;
     patch_handle_t death_sound;
     bool registered;
-    int runtime_id;
 };
 
 static std::vector<LuaNpcEntry *> g_lua_npcs;
@@ -159,7 +158,7 @@ static void lua_npc_on_death(terraria_npc_handle_t *current, patch_handle_t inst
             continue;
         if (l.chance_num < l.chance_den && (std::rand() % l.chance_den) >= l.chance_num)
             continue;
-        const int item_id = (l.item_id > 0) ? l.item_id : find_item_runtime_id(e->owner, l.item_name);
+        const int item_id = (l.item_id > 0) ? l.item_id : resolve_content_id(TERRARIA_CONTENT_ITEM, l.item_name);
         if (item_id <= 0)
             continue;
         int stack = l.min_stack;
@@ -269,9 +268,9 @@ static void read_npc_item_ref(lua_State *L, int idx, int *out_id, std::string *o
         if (v > 0 && out_id)
             *out_id = v;
     } else if (lua_type(L, idx) == LUA_TSTRING) {
-        const char *s = lua_tostring(L, idx);
-        if (s && *s && out_name)
-            *out_name = s;
+        const char *name = check_content_reference(L, idx);
+        if (out_name)
+            *out_name = name;
     }
 }
 
@@ -298,7 +297,7 @@ static uint32_t read_spawn_mask_value(lua_State *L, int index,
     return mask;
 }
 
-/// mod.npc.register{ ... } -> runtime_id
+/// mod.npc.register{ ... } -> true | nil
 /// 保存默认字段/回调/贴图/战利品，交给内核分配 NPC 运行时 ID。
 static bool lua_npc_can_move_in(terraria_npc_handle_t *current) {
     auto *entry = npc_from_handle(current);
@@ -442,6 +441,7 @@ static bool configure_town(LuaNpcEntry *entry) {
 }
 
 static int l_npc_register(lua_State *L) {
+    require_content_registration(L);
     luaL_checktype(L, 1, LUA_TTABLE);
     lua_mod_handle_t *handle = get_handle(L);
     if (!handle)
@@ -474,7 +474,6 @@ static int l_npc_register(lua_State *L) {
     e->boss_head_w = e->boss_head_h = 0;
     e->boss_head_tried = false;
     e->registered = false;
-    e->runtime_id = -1;
 
     // vanilla_ai：true = 原版 AI 先执行，再调用 ai
     lua_getfield(L, 1, "vanilla_ai");
@@ -747,60 +746,40 @@ static int l_npc_register(lua_State *L) {
     }
 
     e->registered = true;
-    e->runtime_id = e->npc.runtime_id;
     g_lua_npcs.push_back(e);
     if (!e->lang.empty()) {
         ensure_npc_language_hook();
         rebuild_npc_language_cache();
     }
-    LOG_INFO("[mod.npc] 已注册 {} (runtime_id={})", npc_name, e->runtime_id);
-    lua_pushinteger(L, e->runtime_id);
-    return 1;
-}
-
-/// mod.npc.runtime_id(name) -> int | nil
-static int l_npc_runtime_id(lua_State *L) {
-    const char *name = luaL_checkstring(L, 1);
-    lua_mod_handle_t *handle = get_handle(L);
-    for (LuaNpcEntry *e : g_lua_npcs) {
-        if (e->owner == handle && e->name == name) {
-            if (e->npc.runtime_id >= 0)
-                lua_pushinteger(L, e->npc.runtime_id);
-            else
-                lua_pushnil(L);
-            return 1;
-        }
-    }
-    lua_pushnil(L);
+    LOG_INFO("[mod.npc] 已注册 {}", npc_name);
+    lua_pushboolean(L, true);
     return 1;
 }
 
 /// mod.npc.spawn(name, x, y) -> index | nil
-/// 在指定世界坐标生成该 Mod 注册的 NPC。
+/// 在指定世界坐标生成完整名称对应的 NPC。
 static int l_npc_spawn(lua_State *L) {
-    const char *name = luaL_checkstring(L, 1);
+    const char *name = check_content_reference(L, 1);
     const float x = static_cast<float>(luaL_checknumber(L, 2));
     const float y = static_cast<float>(luaL_checknumber(L, 3));
-    lua_mod_handle_t *handle = get_handle(L);
-    for (LuaNpcEntry *e : g_lua_npcs) {
-        if (e->owner == handle && e->name == name) {
-            if (e->npc.runtime_id < 0)
-                break;
-            const int index = terraria_npc_manager_spawn(e->npc.runtime_id, x, y);
-            if (index >= 0)
-                lua_pushinteger(L, index);
-            else
-                lua_pushnil(L);
-            return 1;
-        }
-    }
-    lua_pushnil(L);
+    const int id = resolve_content_id(TERRARIA_CONTENT_NPC, name);
+    const int index = id >= 0 ? terraria_npc_manager_spawn(id, x, y) : -1;
+    if (index >= 0)
+        lua_pushinteger(L, index);
+    else
+        lua_pushnil(L);
     return 1;
 }
 
 /// mod.npc.drop_item(id, x, y[, stack]) -> 在指定位置生成掉落物
 static int l_npc_drop_item(lua_State *L) {
-    const int id = (int)luaL_checkinteger(L, 1);
+    const int id = lua_type(L, 1) == LUA_TSTRING
+                       ? resolve_content_id(TERRARIA_CONTENT_ITEM, check_content_reference(L, 1))
+                       : static_cast<int>(luaL_checkinteger(L, 1));
+    if (id <= 0) {
+        lua_pushnil(L);
+        return 1;
+    }
     const float x = (float)luaL_checknumber(L, 2);
     const float y = (float)luaL_checknumber(L, 3);
     const int count = (int)luaL_optinteger(L, 4, 1);
@@ -813,8 +792,7 @@ static int l_npc_drop_item(lua_State *L) {
 }
 
 static const luaL_Reg mod_npc_functions[] = {
-    {"register", l_npc_register}, {"runtime_id", l_npc_runtime_id},
-    {"spawn", l_npc_spawn},       {"drop_item", l_npc_drop_item},
+    {"register", l_npc_register},    {"spawn", l_npc_spawn},       {"drop_item", l_npc_drop_item},
     {nullptr, nullptr},
 };
 

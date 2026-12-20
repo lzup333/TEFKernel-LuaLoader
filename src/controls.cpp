@@ -82,16 +82,6 @@ void release_callback(ControlCallback *cb) {
     cb->on_release_ref = LUA_NOREF;
 }
 
-void drop_callback(lua_mod_handle_t *h, const char *id) {
-    for (auto it = g_callbacks.begin(); it != g_callbacks.end(); ++it) {
-        if ((*it)->handle == h && (*it)->id == id) {
-            release_callback(it->get());
-            g_callbacks.erase(it);
-            return;
-        }
-    }
-}
-
 void drop_callbacks_of(lua_mod_handle_t *h) {
     for (auto it = g_callbacks.begin(); it != g_callbacks.end();) {
         if ((*it)->handle == h) {
@@ -134,7 +124,8 @@ void tick_postfix(patch_handle_t instance, void **arguments, void *result,
             if (cb->on_press_ref != LUA_NOREF &&
                 terraria_button_manager_pressed(&scope, cb->id.c_str())) {
                 invoke_callback(cb, cb->on_press_ref);
-            } else if (cb->on_release_ref != LUA_NOREF &&
+            }
+            if (cb->on_release_ref != LUA_NOREF &&
                        terraria_button_manager_released(&scope,
                                                         cb->id.c_str())) {
                 invoke_callback(cb, cb->on_release_ref);
@@ -148,22 +139,13 @@ void tick_postfix(patch_handle_t instance, void **arguments, void *result,
 bool linked() {
     return terraria_button_manager_available && terraria_button_manager_error &&
            terraria_button_manager_configure_storage && terraria_button_manager_install &&
-           terraria_button_manager_shutdown && terraria_button_manager_register && terraria_button_manager_unregister &&
-           terraria_button_manager_unregister_owner && terraria_button_manager_down &&
-           terraria_button_manager_pressed && terraria_button_manager_released && terraria_button_manager_set_enabled &&
-           terraria_button_manager_set_visible;
+           terraria_button_manager_register && terraria_button_manager_unregister_owner &&
+           terraria_button_manager_pressed && terraria_button_manager_released;
 }
 
 /// 内核返回的错误描述；未链接时给固定文案。
 const char *error() {
     return linked() ? terraria_button_manager_error() : "kernel button_manager unavailable";
-}
-
-/// mod.controls.available() -> bool, err
-int available(lua_State *L) {
-    lua_pushboolean(L, linked() && terraria_button_manager_available());
-    lua_pushstring(L, error());
-    return 2;
 }
 
 /// 解析按键图标路径。
@@ -219,12 +201,13 @@ static bool resolve_icon_path(const lua_mod_handle_t *h, const std::string &icon
     return false;
 }
 
-/// mod.controls.register{ id=..., name=..., icon=..., show_label=... } -> id
+/// 在 load() 中注册一个跨平台操作。
 ///
 /// icon 是 PNG 相对路径：优先在 `<mod>/Image/` 下查找（新约定），
 /// 找不到时自动回退到旧位置（Mod 根目录 / Resources/Image 等），
 /// 并且始终做 canonical + 越界检查。
 int add(lua_State *L) {
+    lua_api::require_content_registration(L);
     if (!linked() || !terraria_button_manager_available())
         return luaL_error(L, "native touch bindings unavailable: %s", error());
 
@@ -267,11 +250,6 @@ int add(lua_State *L) {
     }
     lua_pop(L, 1);
 
-    // enabled：可选布尔，默认 true（内核注册接口没有这个字段，注册后单独下发）。
-    lua_getfield(L, 1, "enabled");
-    const bool enabled = lua_isnil(L, -1) ? true : lua_toboolean(L, -1) != 0;
-    lua_pop(L, 1);
-
     auto *h = owner(L);
 
     // 解码图标：`<mod>/Image/` 优先，旧位置自动回退，最终仍在 Mod 目录内。
@@ -293,18 +271,18 @@ int add(lua_State *L) {
     }
 
     // on_press / on_release：可选回调；Android 由加载器每帧轮询后派发。
-    int on_press_ref = LUA_NOREF;
-    int on_release_ref = LUA_NOREF;
     lua_getfield(L, 1, "on_press");
-    if (lua_isfunction(L, -1))
-        on_press_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    else
-        lua_pop(L, 1);
     lua_getfield(L, 1, "on_release");
-    if (lua_isfunction(L, -1))
-        on_release_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    else
-        lua_pop(L, 1);
+    const bool has_press = lua_isfunction(L, -2);
+    const bool has_release = lua_isfunction(L, -1);
+    if ((!has_press && !lua_isnil(L, -2)) || (!has_release && !lua_isnil(L, -1)) ||
+        (!has_press && !has_release))
+        return luaL_error(L, "control requires an on_press or on_release function");
+
+    const int on_release_ref = lua_isnil(L, -1) ? (lua_pop(L, 1), LUA_NOREF)
+                                                      : luaL_ref(L, LUA_REGISTRYINDEX);
+    const int on_press_ref = lua_isnil(L, -1) ? (lua_pop(L, 1), LUA_NOREF)
+                                                      : luaL_ref(L, LUA_REGISTRYINDEX);
 
     // 注册到内核；pixels 在调用期间保持存活。
     terraria_button_desc_t desc{scope_of(h), id.c_str(), name.c_str(), icon_path.empty() ? nullptr : &image,
@@ -316,8 +294,6 @@ int add(lua_State *L) {
             luaL_unref(L, LUA_REGISTRYINDEX, on_release_ref);
         return luaL_error(L, "control registration failed: %s", error());
     }
-    if (!enabled && terraria_button_manager_set_enabled)
-        terraria_button_manager_set_enabled(&desc.scope, id.c_str(), false);
 
     ControlCallback *callback = find_callback(h, id.c_str());
     if (callback) {
@@ -333,70 +309,8 @@ int add(lua_State *L) {
     callback->on_press_ref = on_press_ref;
     callback->on_release_ref = on_release_ref;
 
-    lua_pushlstring(L, id.data(), id.size());
+    lua_pushboolean(L, true);
     return 1;
-}
-
-/// mod.controls.unregister(id) -> bool
-int remove(lua_State *L) {
-    auto *h = owner(L);
-    auto scope = scope_of(h);
-    const char *id = luaL_checkstring(L, 1);
-    const bool ok = linked() && terraria_button_manager_unregister(&scope, id);
-    drop_callback(h, id);
-    lua_pushboolean(L, ok);
-    return 1;
-}
-
-/// mod.controls.down(id) -> bool（当前是否按住）
-int down(lua_State *L) {
-    auto *h = owner(L);
-    auto scope = scope_of(h);
-    const char *id = luaL_checkstring(L, 1);
-    lua_pushboolean(L, linked() && terraria_button_manager_down(&scope, id));
-    return 1;
-}
-
-/// mod.controls.pressed(id) -> bool（本帧刚按下）
-int pressed(lua_State *L) {
-    auto *h = owner(L);
-    auto scope = scope_of(h);
-    const char *id = luaL_checkstring(L, 1);
-    lua_pushboolean(L, linked() && terraria_button_manager_pressed(&scope, id));
-    return 1;
-}
-
-/// mod.controls.released(id) -> bool（本帧刚松开）
-int released(lua_State *L) {
-    auto *h = owner(L);
-    auto scope = scope_of(h);
-    const char *id = luaL_checkstring(L, 1);
-    lua_pushboolean(L, linked() && terraria_button_manager_released(&scope, id));
-    return 1;
-}
-
-/// set_enabled / set_visible 的公共实现。
-int flag(lua_State *L, bool visible) {
-    auto *h = owner(L);
-    auto scope = scope_of(h);
-    const char *id = luaL_checkstring(L, 1);
-    const bool value = lua_toboolean(L, 2);
-    // 先确认内核 API 已链接，再做实际调用；否则函数指针可能为空。
-    const bool ok = linked() && (visible ? terraria_button_manager_set_visible(&scope, id, value)
-                                         : terraria_button_manager_set_enabled(&scope, id, value));
-    if (!ok)
-        return luaL_error(L, "control not registered");
-    return 0;
-}
-
-/// mod.controls.set_enabled(id, bool)
-int enable(lua_State *L) {
-    return flag(L, false);
-}
-
-/// mod.controls.set_visible(id, bool)
-int show(lua_State *L) {
-    return flag(L, true);
 }
 
 } // namespace
@@ -454,16 +368,9 @@ void unregister_owner(lua_mod_handle_t *h) {
 void register_api(lua_State *L, lua_mod_handle_t *h) {
     // 每个函数都用同一个 lightuserdata 作为 upvalue，回调里即可取回 Mod 句柄。
     lua_newtable(L);
-    const luaL_Reg funcs[] = {
-        {"available", available}, {"register", add},     {"unregister", remove},
-        {"down", down},           {"pressed", pressed},  {"released", released},
-        {"set_enabled", enable},  {"set_visible", show}, {nullptr, nullptr},
-    };
-    for (auto *f = funcs; f->name; ++f) {
-        lua_pushlightuserdata(L, h);
-        lua_pushcclosure(L, f->func, 1);
-        lua_setfield(L, -2, f->name);
-    }
+    lua_pushlightuserdata(L, h);
+    lua_pushcclosure(L, add, 1);
+    lua_setfield(L, -2, "register");
     lua_setfield(L, -2, "controls");
 }
 

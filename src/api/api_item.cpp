@@ -13,11 +13,10 @@ namespace lualoader::lua_api {
 //     tooltip   = true,                    -- 是否显示简介
 //     sacrifice = 1,                       -- 研究所需数量（0 = 不可研究）
 //     damage=25, useTime=20, useStyle=1, autoReuse=true,
-//     shoot="my_projectile", -- 字符串会在 SetDefaults 时解析 runtime_id
+//     shoot="lzup333.lualoader:example.mod:my_projectile", -- 字符串会在 SetDefaults 时解析 runtime_id
 //     can_use   = function(player, item, ignore) return true end,
 //     language  = { en = {name=,tooltip=}, zh = {...} },
-//     recipe    = { result=1, materials={{id=9,count=10}}, station=18 },
-//   } -> runtime_id | nil
+//   } -> true | nil
 // ========================================================================
 
 /// 内核以 terraria_item_handle_t* 回调，故 item 必须是首成员。
@@ -34,10 +33,6 @@ struct LuaItemEntry {
     int tex_w, tex_h;
     bool tex_tried;
     int prefix_class; // 0=不可重铸；见 mod.item.register 的 prefixes
-    bool has_recipe;
-    int recipe_stack;
-    std::vector<std::pair<int, int>> recipe_materials;
-    int recipe_station;
     std::map<int, std::pair<std::string, std::string>> lang;
     patch_handle_t use_sound; // SoundID.ItemN 的 LegacySoundStyle 对象
     std::string deferred_shoot_name; // 顶层 shoot 写成弹幕名时，SetDefaults 阶段解析
@@ -62,7 +57,6 @@ struct LuaItemEntry {
     float wing_hover_speed;
     float wing_hover_acceleration;
     bool registered;
-    int runtime_id;
 };
 
 static std::vector<LuaItemEntry *> g_lua_items;
@@ -168,8 +162,7 @@ static void lua_item_set_defaults(terraria_item_handle_t *current, const patch_h
             }
         }
         if (patchlib_is_valid(e->f_shoot)) {
-            const int id = find_projectile_runtime_id(
-                e->owner, e->deferred_shoot_name);
+            const int id = resolve_content_id(TERRARIA_CONTENT_PROJECTILE, e->deferred_shoot_name);
             const int value = id >= 0 ? id : 0;
             item_field_write(e->f_shoot, inst, PATCH_INT32, &value);
         }
@@ -183,7 +176,7 @@ static void lua_item_set_defaults(terraria_item_handle_t *current, const patch_h
             }
         }
         if (patchlib_is_valid(e->f_create_tile)) {
-            const int id = find_tile_runtime_id(e->owner, e->deferred_create_tile_name);
+            const int id = resolve_content_id(TERRARIA_CONTENT_TILE, e->deferred_create_tile_name);
             const int value = id >= 0 ? id : -1;
             item_field_write(e->f_create_tile, inst, PATCH_INT32, &value);
         }
@@ -400,47 +393,20 @@ static const char *lua_item_language(const language_culture_t culture) {
     return it == g_lua_lang_cache.end() ? "{}" : it->second.c_str();
 }
 
-/// 内核重建配方表时，把所有已注册 Lua 物品的配方写入内核。
-/// runtime_id 必须读实时值（注册时通常还是 -1）。
-static void lua_item_recipes() {
-    for (LuaItemEntry *e : g_lua_items) {
-        if (!e->has_recipe)
-            continue;
-        // runtime_id 由内核在分配阶段写入，注册时通常还是 -1，故必须读实时值
-        const int runtime_id = e->item.runtime_id;
-        if (runtime_id < 0)
-            continue;
-        std::vector<int> mats;
-        mats.reserve(e->recipe_materials.size() * 2);
-        for (const auto &m : e->recipe_materials) {
-            mats.push_back(m.first);
-            mats.push_back(m.second);
-        }
-        terraria_recipe_set_result(runtime_id, e->recipe_stack);
-        if (!mats.empty())
-            terraria_recipe_set_material(mats.data(), static_cast<int>(mats.size() / 2));
-        terraria_recipe_set_station(e->recipe_station);
-        terraria_recipe_add();
-    }
-}
-
-/// 懒注册内核语言/配方回调（全局只注册一次）。
+/// 懒注册内核语言回调（全局只注册一次）。
 static void ensure_item_hooks() {
     if (g_lua_item_hooks_registered)
         return;
     g_lua_item_hooks_registered = true;
     terraria_language_manager_register_callback(lua_item_language);
-    terraria_recipe_manager_register_callback(lua_item_recipes);
 }
 
-/// 注销内核语言/配方回调（加载器关闭时调用）。
+/// 注销内核语言回调（加载器关闭时调用）。
 void shutdown_item_hooks() {
     if (!g_lua_item_hooks_registered)
         return;
     if (terraria_language_manager_unregister_callback)
         terraria_language_manager_unregister_callback(lua_item_language);
-    if (terraria_recipe_manager_unregister_callback)
-        terraria_recipe_manager_unregister_callback(lua_item_recipes);
     g_lua_item_hooks_registered = false;
 }
 
@@ -508,9 +474,10 @@ static int culture_from_key(const char *key) {
     return 0;
 }
 
-/// mod.item.register{ name=..., ... } -> runtime_id
+/// mod.item.register{ name=..., ... } -> true | nil
 /// 注册一个自定义物品：保存默认字段/回调/贴图/本地化/配方，交给内核分配 runtime_id。
 static int l_item_register(lua_State *L) {
+    require_content_registration(L);
     luaL_checktype(L, 1, LUA_TTABLE);
     lua_mod_handle_t *handle = get_handle(L);
     if (!handle)
@@ -552,11 +519,7 @@ static int l_item_register(lua_State *L) {
     e->wing_hover = false;
     e->wing_hover_speed = -1.0f;
     e->wing_hover_acceleration = 1.0f;
-    e->has_recipe = false;
-    e->recipe_stack = 1;
-    e->recipe_station = -1;
     e->registered = false;
-    e->runtime_id = -1;
 
     lua_getfield(L, 1, "tooltip");
     e->item.has_tooltip = lua_toboolean(L, -1) != 0;
@@ -602,16 +565,16 @@ static int l_item_register(lua_State *L) {
     }
     lua_pop(L, 1);
 
-    // shoot 可写本 Mod 弹幕名；其余 Item 字段统一由顶层字段解析器处理。
+    // shoot 可写弹幕完整名称；其余 Item 字段统一由顶层字段解析器处理。
     lua_getfield(L, 1, "shoot");
     const bool named_shoot = lua_type(L, -1) == LUA_TSTRING;
     if (named_shoot)
-        e->deferred_shoot_name = lua_tostring(L, -1);
+        e->deferred_shoot_name = check_content_reference(L, -1);
     lua_pop(L, 1);
     lua_getfield(L, 1, "create_tile");
     if (!lua_isnil(L, -1)) {
         if (lua_type(L, -1) == LUA_TSTRING) {
-            e->deferred_create_tile_name = lua_tostring(L, -1);
+            e->deferred_create_tile_name = check_content_reference(L, -1);
             lua_pop(L, 1);
         } else {
             lua_getfield(L, 1, "createTile");
@@ -627,12 +590,12 @@ static int l_item_register(lua_State *L) {
     }
     static const char *const metadata_with_shoot[] = {
         "name", "texture", "tooltip", "sacrifice", "prefixes", "can_use",
-        "language", "recipe", "equip", "animation", "use_sound", "use", "on_use", "shoot",
+        "language", "equip", "animation", "use_sound", "use", "on_use", "shoot",
         "create_tile",
     };
     static const char *const metadata_without_shoot[] = {
         "name", "texture", "tooltip", "sacrifice", "prefixes", "can_use",
-        "language", "recipe", "equip", "animation", "use_sound", "use", "on_use",
+        "language", "equip", "animation", "use_sound", "use", "on_use",
         "create_tile",
     };
     const char *const *metadata = named_shoot ? metadata_with_shoot : metadata_without_shoot;
@@ -711,53 +674,6 @@ static int l_item_register(lua_State *L) {
             }
             lua_pop(L, 1);
         }
-    }
-    lua_pop(L, 1);
-
-    // recipe：{ result=1, materials={{id=9,count=10}}, station=18 }
-    lua_getfield(L, 1, "recipe");
-    if (lua_istable(L, -1)) {
-        e->has_recipe = true;
-        lua_getfield(L, -1, "result");
-        e->recipe_stack = static_cast<int>(luaL_optinteger(L, -1, 1));
-        lua_pop(L, 1);
-        lua_getfield(L, -1, "station");
-        e->recipe_station = static_cast<int>(luaL_optinteger(L, -1, -1));
-        lua_pop(L, 1);
-        lua_getfield(L, -1, "materials");
-        if (lua_istable(L, -1)) {
-            const int n = static_cast<int>(lua_rawlen(L, -1));
-            for (int i = 1; i <= n; ++i) {
-                lua_rawgeti(L, -1, i);
-                if (lua_istable(L, -1)) {
-                    int id = 0, cnt = 1;
-                    lua_getfield(L, -1, "id");
-                    if (lua_isnumber(L, -1)) {
-                        id = static_cast<int>(lua_tointeger(L, -1));
-                    } else {
-                        lua_pop(L, 1);
-                        lua_rawgeti(L, -1, 1);
-                        if (lua_isnumber(L, -1))
-                            id = static_cast<int>(lua_tointeger(L, -1));
-                    }
-                    lua_pop(L, 1);
-                    lua_getfield(L, -1, "count");
-                    if (lua_isnumber(L, -1)) {
-                        cnt = static_cast<int>(lua_tointeger(L, -1));
-                    } else {
-                        lua_pop(L, 1);
-                        lua_rawgeti(L, -1, 2);
-                        if (lua_isnumber(L, -1))
-                            cnt = static_cast<int>(lua_tointeger(L, -1));
-                    }
-                    lua_pop(L, 1);
-                    if (id > 0 && cnt > 0)
-                        e->recipe_materials.emplace_back(id, cnt);
-                }
-                lua_pop(L, 1);
-            }
-        }
-        lua_pop(L, 1);
     }
     lua_pop(L, 1);
 
@@ -896,46 +812,17 @@ static int l_item_register(lua_State *L) {
         terraria_item_manager_set_prefix_class(&e->item, e->prefix_class);
 
     e->registered = true;
-    e->runtime_id = e->item.runtime_id;
     g_lua_items.push_back(e);
     ensure_item_hooks();
     rebuild_language_cache();
-    LOG_INFO("[mod.item] 已注册 {} (runtime_id={}, use={}, can_use={})", item_name, e->runtime_id,
+    LOG_INFO("[mod.item] 已注册 {} (use={}, can_use={})", item_name,
              e->use_ref != LUA_NOREF, e->can_use_ref != LUA_NOREF);
-    lua_pushinteger(L, e->runtime_id);
-    return 1;
-}
-
-int find_item_runtime_id(const lua_mod_handle_t *owner, const std::string &name) {
-    if (!owner || name.empty())
-        return -1;
-    for (LuaItemEntry *e : g_lua_items) {
-        if (e && e->owner == owner && e->name == name)
-            return e->item.runtime_id;
-    }
-    return -1;
-}
-
-/// mod.item.runtime_id(name) -> int | nil（注册后内核分配的运行时 ID）
-static int l_item_runtime_id(lua_State *L) {
-    const char *name = luaL_checkstring(L, 1);
-    lua_mod_handle_t *handle = get_handle(L);
-    for (LuaItemEntry *e : g_lua_items) {
-        if (e->owner == handle && e->name == name) {
-            if (e->item.runtime_id >= 0)
-                lua_pushinteger(L, e->item.runtime_id);
-            else
-                lua_pushnil(L);
-            return 1;
-        }
-    }
-    lua_pushnil(L);
+    lua_pushboolean(L, true);
     return 1;
 }
 
 static const luaL_Reg mod_item_functions[] = {
     {"register", l_item_register},
-    {"runtime_id", l_item_runtime_id},
     {nullptr, nullptr},
 };
 

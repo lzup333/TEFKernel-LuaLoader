@@ -1,48 +1,37 @@
-# `mod.projectile`：自定义弹幕
-
-> [← API 索引](README.md)
+# 弹幕
 
 ```lua
-mod.projectile.register{
-    name    = "lua_orb",          -- 必填，同 Mod 内唯一
-    texture = "orb.png",
-    frames  = 0,                  -- 竖向帧图帧数；0 = 单帧整图
-    no_ai     = false,            -- true：不接管 AI，沿用 aiStyle
-    vanilla_ai= false,            -- true：原版 AI 先跑，再调 ai
-    width = 16, height = 16, damage = 18, timeLeft = 300,
-    friendly = true, aiStyle = 0,
-    ai = function(p) end,         -- 写了 ai 默认跳过原版 AI
+function load()
+    mod.projectile.register {
+        name = "green_orb",
+        texture = "green_orb.png",
+        width = 16,
+        height = 16,
+        damage = 18,
+        friendly = true,
+        timeLeft = 300,
+        on_hit_npc = hit_npc,
+    }
+end
 
-    on_hit_npc      = function(p, npc, damage, dir, crit) end,          -- 命中 NPC
-    on_hit_player   = function(p, player, damage, dir, pvp, crit) end,  -- 命中玩家
-    on_tile_collide = function(p, old_vx, old_vy) end,                  -- 撞到实心块
-    on_kill         = function(p) end,                                  -- 销毁
-}
+function hit_npc(projectile, npc, damage, direction, critical)
+    mod.info("命中，实际伤害：", damage)
+end
 ```
 
-`Terraria.Projectile` 的实例字段直接写在注册表顶层；未知字段或值类型不符会让注册立即失败。
+回调参数是原版弹幕、NPC 和玩家对象句柄；读写字段时使用 [PatchLib](patch.md)。
+弹幕默认不运行原版 AI；设置 `vanilla_ai = true` 可先运行原版 AI，再调用自定义 `ai`。
+设置 `no_ai = true` 时只运行原版 AI。自定义 AI 需要自行更新位置和速度。
 
-事件回调（都是可选的）：
+可选回调：
 
-| 键 | 触发点 | 说明 |
-|---|---|---|
-| `on_hit_npc` / `hit_npc` | `Projectile.Damage()` 内 `NPC.StrikeNPC` 之后 | 穿透/多段命中按 NPC 逐个回调 |
-| `on_hit_player` / `hit_player` | `Damage()` 内 `Player.Hurt` 之后 | PvP 与敌弹打玩家都触发，带 `pvp` |
-| `on_tile_collide` / `tile_collide` | `Projectile.HandleMovement()` 检测到速度被地形修正 | 想反弹就自己写回 `velocity`；回调里 `Kill()` 则本帧不再结算伤害 |
-| `on_kill` / `kill` | `Projectile.Kill()` | 命中、超时、手动 Kill 都会触发 |
-
-> 命中回调**不需要**自己调 `Damage()`：`Projectile.Update()` 每帧都会结算，
-> 自定义 AI 只是替换了原版 `AI()`，不影响伤害流程。
-
-AI 模式：
-
-| 模式 | 执行顺序 |
+| 字段 | 参数 |
 |---|---|
-| 默认（`ai`） | 只调 `ai`，跳过原版 `Projectile.AI()` |
-| `vanilla_ai = true` | 原版 AI 先跑，再调 `ai` |
-| `no_ai = true` | 只跑原版 AI，不调 `ai` |
+| `ai(projectile)` | 每帧 AI |
+| `on_hit_npc(projectile, npc, damage, direction, critical)` | 命中 NPC |
+| `on_hit_player(projectile, player, damage, direction, pvp, critical)` | 命中玩家 |
+| `on_tile_collide(projectile, old_vx, old_vy)` | 撞到图格 |
+| `on_kill(projectile)` | 弹幕销毁 |
 
-> ⚠️ **写了 `ai` 就要自己算位移**：原版 `Projectile.Update()` 只在 `AI()` 里做 `position += velocity`。
-> 只改 `velocity` 不写 `position`，弹幕会停原地。`timeLeft` / 命中判定仍由原版负责。
-
-`mod.projectile.runtime_id(name)` 取实时 ID。卸载 Mod 自动注销。
+属性直接写入原版 `Terraria.Projectile` 字段。`texture` 使用 PNG；`frames` 设置竖排动画帧数。
+物品的 `shoot` 可引用弹幕名。

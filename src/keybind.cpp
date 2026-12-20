@@ -1,3 +1,4 @@
+#include "api/api_internal.hpp"
 #if !defined(__ANDROID__)
 
 /**
@@ -105,10 +106,7 @@ void release_binding(Binding *binding) {
 bool linked() {
     return terraria_keybind_manager_available && terraria_keybind_manager_error &&
            terraria_keybind_manager_install && terraria_keybind_manager_shutdown &&
-           terraria_keybind_manager_register && terraria_keybind_manager_unregister &&
-           terraria_keybind_manager_unregister_owner && terraria_keybind_manager_down &&
-           terraria_keybind_manager_pressed && terraria_keybind_manager_released &&
-           terraria_keybind_manager_set_enabled;
+           terraria_keybind_manager_register && terraria_keybind_manager_unregister_owner;
 }
 
 const char *error_text() {
@@ -116,15 +114,9 @@ const char *error_text() {
 }
 
 
-/// mod.controls.available() -> bool, err
-int available(lua_State *L) {
-    lua_pushboolean(L, linked() && terraria_keybind_manager_available());
-    lua_pushstring(L, error_text());
-    return 2;
-}
-
-/// mod.controls.register{ id=, name=, key=, on_press=, on_release=, enabled= } -> id
+/// 在 load() 中注册一个跨平台操作。
 int add(lua_State *L) {
+    lua_api::require_content_registration(L);
     if (!linked() || !terraria_keybind_manager_available())
         return luaL_error(L, "PC keybinds unavailable: %s", error_text());
 
@@ -152,10 +144,6 @@ int add(lua_State *L) {
         return luaL_error(L, "control name must be at most 128 UTF-8 bytes");
 
     lua_getfield(L, 1, "key");
-    if (lua_isnil(L, -1)) {
-        lua_pop(L, 1);
-        lua_getfield(L, 1, "default_key");
-    }
     std::string key;
     if (!lua_isnil(L, -1)) {
         luaL_checktype(L, -1, LUA_TSTRING);
@@ -163,22 +151,18 @@ int add(lua_State *L) {
     }
     lua_pop(L, 1);
 
-    lua_getfield(L, 1, "enabled");
-    const bool enabled = lua_isnil(L, -1) ? true : lua_toboolean(L, -1) != 0;
-    lua_pop(L, 1);
-
-    int on_press_ref = LUA_NOREF;
-    int on_release_ref = LUA_NOREF;
     lua_getfield(L, 1, "on_press");
-    if (lua_isfunction(L, -1))
-        on_press_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    else
-        lua_pop(L, 1);
     lua_getfield(L, 1, "on_release");
-    if (lua_isfunction(L, -1))
-        on_release_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    else
-        lua_pop(L, 1);
+    const bool has_press = lua_isfunction(L, -2);
+    const bool has_release = lua_isfunction(L, -1);
+    if ((!has_press && !lua_isnil(L, -2)) || (!has_release && !lua_isnil(L, -1)) ||
+        (!has_press && !has_release))
+        return luaL_error(L, "control requires an on_press or on_release function");
+
+    const int on_release_ref = lua_isnil(L, -1) ? (lua_pop(L, 1), LUA_NOREF)
+                                                      : luaL_ref(L, LUA_REGISTRYINDEX);
+    const int on_press_ref = lua_isnil(L, -1) ? (lua_pop(L, 1), LUA_NOREF)
+                                                      : luaL_ref(L, LUA_REGISTRYINDEX);
 
     std::unique_ptr<Binding> storage;
     Binding *binding = find_binding(h, id.c_str());
@@ -208,7 +192,7 @@ int add(lua_State *L) {
     desc.on_press = on_press_ref != LUA_NOREF ? on_press_trampoline : nullptr;
     desc.on_release = on_release_ref != LUA_NOREF ? on_release_trampoline : nullptr;
     desc.user = binding;
-    desc.enabled = enabled;
+    desc.enabled = true;
 
     if (!terraria_keybind_manager_register(&desc)) {
         release_binding(binding);
@@ -217,75 +201,8 @@ int add(lua_State *L) {
 
     if (storage)
         g_bindings.push_back(std::move(storage));
-    lua_pushstring(L, id.c_str());
+    lua_pushboolean(L, true);
     return 1;
-}
-
-/// mod.controls.unregister(id) -> bool
-int remove(lua_State *L) {
-    auto *h = owner(L);
-    const char *id = luaL_checkstring(L, 1);
-    for (auto it = g_bindings.begin(); it != g_bindings.end(); ++it) {
-        Binding *binding = it->get();
-        if (binding->owner != h || binding->id != id)
-            continue;
-        auto scope = scope_of(h);
-        const bool ok = linked() && terraria_keybind_manager_unregister(&scope, id);
-        release_binding(binding);
-        g_bindings.erase(it);
-        lua_pushboolean(L, ok || !linked());
-        return 1;
-    }
-    lua_pushboolean(L, false);
-    return 1;
-}
-
-/// mod.controls.down(id) -> bool
-int down(lua_State *L) {
-    auto *h = owner(L);
-    const char *id = luaL_checkstring(L, 1);
-    auto scope = scope_of(h);
-    lua_pushboolean(L, linked() && terraria_keybind_manager_down(&scope, id));
-    return 1;
-}
-
-/// mod.controls.pressed(id) -> bool
-int pressed(lua_State *L) {
-    auto *h = owner(L);
-    const char *id = luaL_checkstring(L, 1);
-    auto scope = scope_of(h);
-    lua_pushboolean(L, linked() && terraria_keybind_manager_pressed(&scope, id));
-    return 1;
-}
-
-/// mod.controls.released(id) -> bool
-int released(lua_State *L) {
-    auto *h = owner(L);
-    const char *id = luaL_checkstring(L, 1);
-    auto scope = scope_of(h);
-    lua_pushboolean(L, linked() && terraria_keybind_manager_released(&scope, id));
-    return 1;
-}
-
-/// mod.controls.set_enabled(id, bool)
-int enable(lua_State *L) {
-    auto *h = owner(L);
-    const char *id = luaL_checkstring(L, 1);
-    const bool value = lua_toboolean(L, 2) != 0;
-    auto scope = scope_of(h);
-    if (!linked() || !terraria_keybind_manager_set_enabled(&scope, id, value))
-        return luaL_error(L, "control not registered");
-    return 0;
-}
-
-/// mod.controls.set_visible(id, bool)：PC 没有可视化控件，保留接口供跨平台脚本使用。
-int show(lua_State *L) {
-    auto *h = owner(L);
-    const char *id = luaL_checkstring(L, 1);
-    (void) lua_toboolean(L, 2);
-    if (!find_binding(h, id))
-        return luaL_error(L, "control not registered");
-    return 0;
 }
 
 } // namespace
@@ -332,16 +249,9 @@ void unregister_owner(lua_mod_handle_t *h) {
 
 void register_api(lua_State *L, lua_mod_handle_t *h) {
     lua_newtable(L);
-    const luaL_Reg funcs[] = {
-        {"available", available}, {"register", add},    {"unregister", remove},
-        {"down", down},           {"pressed", pressed},  {"released", released},
-        {"set_enabled", enable},  {"set_visible", show}, {nullptr, nullptr},
-    };
-    for (auto *f = funcs; f->name; ++f) {
-        lua_pushlightuserdata(L, h);
-        lua_pushcclosure(L, f->func, 1);
-        lua_setfield(L, -2, f->name);
-    }
+    lua_pushlightuserdata(L, h);
+    lua_pushcclosure(L, add, 1);
+    lua_setfield(L, -2, "register");
     lua_setfield(L, -2, "controls");
 }
 

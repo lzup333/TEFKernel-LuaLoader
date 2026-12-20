@@ -16,7 +16,7 @@ namespace lualoader::lua_api {
 //     apply       = function(player, time) end,      -- 挂上时
 //     update      = function(player, buff_index) end,-- 每帧（激活时；buff_index 为 player.buffType[] 槽位）
 //     language    = { en = {name=, description=}, zh = {...} },
-//   } -> runtime_id | nil
+//   } -> true | nil
 //
 // 说明：内核使用原生 Buff 架构。自定义 ID 会写进 Player.buffType / buffTime，
 //       由原版 AddBuff/UpdateBuffs 和原生 Buff 栏负责计时、绘制、悬停与联机；
@@ -37,7 +37,6 @@ struct LuaBuffEntry {
     int tex_w, tex_h;
     bool tex_tried;
     bool registered;
-    int runtime_id;
     std::map<int, std::pair<std::string, std::string>> lang; // culture -> {name, description}
 };
 
@@ -270,9 +269,10 @@ void shutdown_buff_hooks() {
 
 // ---- register ----
 
-/// mod.buff.register{ ... } -> runtime_id
+/// mod.buff.register{ ... } -> true | nil
 /// 保存回调/图标/本地化，交给内核分配 Buff 运行时 ID。
 static int l_buff_register(lua_State *L) {
+    require_content_registration(L);
     luaL_checktype(L, 1, LUA_TTABLE);
     lua_mod_handle_t *handle = get_handle(L);
     if (!handle)
@@ -305,7 +305,6 @@ static int l_buff_register(lua_State *L) {
     e->tex_w = e->tex_h = 0;
     e->tex_tried = false;
     e->registered = false;
-    e->runtime_id = -1;
 
     lua_getfield(L, 1, "debuff");
     e->buff.debuff = lua_toboolean(L, -1) != 0;
@@ -422,39 +421,26 @@ static int l_buff_register(lua_State *L) {
     }
 
     e->registered = true;
-    e->runtime_id = e->buff.runtime_id;
     g_lua_buffs.push_back(e);
     rebuild_buff_language_cache();
     ensure_buff_language_hook();
-    LOG_INFO("[mod.buff] 已注册 {} (runtime_id={})", buff_name, e->runtime_id);
-    lua_pushinteger(L, e->runtime_id);
+    LOG_INFO("[mod.buff] 已注册 {}", buff_name);
+    lua_pushboolean(L, true);
     return 1;
 }
 
-/// mod.buff.runtime_id(name) -> int | nil
-static int l_buff_runtime_id(lua_State *L) {
-    const char *name = luaL_checkstring(L, 1);
-    lua_mod_handle_t *handle = get_handle(L);
-    for (LuaBuffEntry *e : g_lua_buffs) {
-        if (e->owner == handle && e->name == name) {
-            if (e->buff.runtime_id >= 0)
-                lua_pushinteger(L, e->buff.runtime_id);
-            else
-                lua_pushnil(L);
-            return 1;
-        }
-    }
-    lua_pushnil(L);
-    return 1;
+static terraria_buff_handle_t *resolve_buff(lua_State *L) {
+    const int id = resolve_content_id(TERRARIA_CONTENT_BUFF, check_content_reference(L, 1));
+    return id >= 0 && terraria_buff_manager_get_buff
+               ? terraria_buff_manager_get_buff(id) : nullptr;
 }
 
-/// mod.buff.add(id, player, time[, source]) -> 实际持续时间 | -1
+/// mod.buff.add(name, player, time[, source]) -> 实际持续时间 | -1
 static int l_buff_add(lua_State *L) {
-    const int id = static_cast<int>(luaL_checkinteger(L, 1));
     const patch_handle_t player = to_handle(L, 2);
     const int time = static_cast<int>(luaL_checkinteger(L, 3));
     const patch_handle_t source = to_handle(L, 4);
-    terraria_buff_handle_t *h = terraria_buff_manager_get_buff(id);
+    terraria_buff_handle_t *h = resolve_buff(L);
     if (!h || !player) {
         lua_pushinteger(L, -1);
         return 1;
@@ -467,27 +453,25 @@ static int l_buff_add(lua_State *L) {
     return 1;
 }
 
-/// mod.buff.time(id, player) -> 剩余时间
+/// mod.buff.time(name, player) -> 剩余时间
 static int l_buff_time(lua_State *L) {
-    const int id = static_cast<int>(luaL_checkinteger(L, 1));
     const patch_handle_t player = to_handle(L, 2);
-    terraria_buff_handle_t *h = terraria_buff_manager_get_buff(id);
+    terraria_buff_handle_t *h = resolve_buff(L);
     lua_pushinteger(L, (h && player) ? terraria_buff_manager_time(h, player) : 0);
     return 1;
 }
 
-/// mod.buff.remove(id, player)
+/// mod.buff.remove(name, player)
 static int l_buff_remove(lua_State *L) {
-    const int id = static_cast<int>(luaL_checkinteger(L, 1));
     const patch_handle_t player = to_handle(L, 2);
-    terraria_buff_handle_t *h = terraria_buff_manager_get_buff(id);
+    terraria_buff_handle_t *h = resolve_buff(L);
     if (h && player)
         terraria_buff_manager_remove(h, player);
     return 0;
 }
 
 static const luaL_Reg mod_buff_functions[] = {
-    {"register", l_buff_register}, {"runtime_id", l_buff_runtime_id}, {"add", l_buff_add},
+    {"register", l_buff_register}, {"add", l_buff_add},
     {"time", l_buff_time},         {"remove", l_buff_remove},         {nullptr, nullptr},
 };
 

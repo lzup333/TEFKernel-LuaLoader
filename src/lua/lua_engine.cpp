@@ -27,6 +27,11 @@
 #include "lua_state_lock.hpp"
 
 #include <filesystem>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+
+#include "tefkernel/patchlib/field.h"
 #include <optional>
 #include <string>
 #include <vector>
@@ -80,7 +85,7 @@ static void configure_package(lua_State *L, const std::string &mod_dir) {
     lua_pop(L, 1);
 }
 
-/// 执行入口文件，并把它唯一的返回值留在栈顶。
+/// 执行 Mod 入口脚本。
 static bool run_entry(lua_State *L, const std::string &path, std::string &err) {
     lualoader::StateLock state_lock(L);
     if (luaL_loadfile(L, path.c_str()) != LUA_OK) {
@@ -121,7 +126,7 @@ static void protected_call(lua_State *L, const int ref, const char *what,
     lua_settop(L, base);
 }
 
-/// 从入口模块返回的生命周期表中保存函数引用。字段不存在时允许省略，类型错误则拒绝加载。
+/// 从入口脚本的全局环境保存生命周期函数。函数不存在时允许省略，类型错误则拒绝加载。
 static bool ref_lifecycle_field(lua_State *L, const int table_idx, const char *key, int &out,
                                 std::string &err) {
     lua_getfield(L, table_idx, key);
@@ -141,26 +146,7 @@ static bool ref_lifecycle_field(lua_State *L, const int table_idx, const char *k
     return true;
 }
 
-static bool validate_lifecycle_table(lua_State *L, const int table_idx, std::string &err) {
-    lua_pushnil(L);
-    while (lua_next(L, table_idx) != 0) {
-        if (lua_type(L, -2) != LUA_TSTRING) {
-            err = "entry lifecycle table only accepts string keys";
-            lua_pop(L, 2);
-            return false;
-        }
-        const std::string key = lua_tostring(L, -2);
-        if (key != "init" && key != "on_save" && key != "on_gui" &&
-            key != "on_load" && key != "on_world_save" && key != "on_world_load" &&
-            key != "on_world_exit" && key != "on_server_join" && key != "on_server_leave") {
-            err = "entry lifecycle table: unknown field '" + key + "'";
-            lua_pop(L, 2);
-            return false;
-        }
-        lua_pop(L, 1); // value，保留 key 给 lua_next
-    }
-    return true;
-}
+
 
 /// 解析入口脚本路径。优先使用内核部署 Mod 资源的位置 <private_dir>/lib/，
 /// 与 KernelLoader 查找动态库的约定保持一致，并提供若干回退路径便于本地开发。
@@ -187,7 +173,7 @@ static std::vector<std::filesystem::path> entry_candidates(const lua_mod_handle_
 ///   3. 打开标准库 → 配置 package.path（不注入 Mod 原生库目录）
 ///   4. 注入全局 mod 表（日志/文件/patch/gui...）
 ///   5. 执行入口脚本；失败时走 close()，先注销回调/钩子再关状态机
-///   6. 要求入口返回生命周期表，并缓存 init/on_save/on_gui 的注册表引用
+///   6. 缓存全局 load/on_save/on_gui 等生命周期函数
 bool load(lua_mod_handle_t *handle, const std::string &config_path, const std::string &private_dir, std::string &err) {
     handle->private_dir = private_dir;
     handle->platform = LUALOADER_PLATFORM_NAME;
@@ -226,6 +212,11 @@ bool load(lua_mod_handle_t *handle, const std::string &config_path, const std::s
     // 4) 注入 mod 表；必须在执行入口脚本之前完成。
     lua_api::register_api(L, handle);
 
+    // Lua 标准库已有 load。只有入口替换了它，才把它当成 Mod 回调。
+    lua_getglobal(L, "load");
+    const auto standard_load = lua_tocfunction(L, -1);
+    lua_pop(L, 1);
+
     // 5) 执行入口脚本。
     LOG_INFO("Running Lua entry: {}", entry_path);
     if (!run_entry(L, entry_path, err)) {
@@ -235,36 +226,113 @@ bool load(lua_mod_handle_t *handle, const std::string &config_path, const std::s
         return false;
     }
 
-    // 6) 入口必须显式返回生命周期对象，禁止依赖魔法全局函数和 todo_list。
-    if (!lua_istable(L, -1)) {
-        err = "entry script must return a lifecycle table";
-        lua_pop(L, 1);
-        close(handle);
-        return false;
-    }
-    const int lifecycle = lua_gettop(L);
-    if (!validate_lifecycle_table(L, lifecycle, err) ||
-        !ref_lifecycle_field(L, lifecycle, "init", handle->init_ref, err) ||
-        !ref_lifecycle_field(L, lifecycle, "on_save", handle->save_ref, err) ||
-        !ref_lifecycle_field(L, lifecycle, "on_load", handle->load_ref, err) ||
-        !ref_lifecycle_field(L, lifecycle, "on_world_save", handle->world_save_ref, err) ||
-        !ref_lifecycle_field(L, lifecycle, "on_world_load", handle->world_load_ref, err) ||
-        !ref_lifecycle_field(L, lifecycle, "on_world_exit", handle->world_exit_ref, err) ||
-        !ref_lifecycle_field(L, lifecycle, "on_server_join", handle->server_join_ref, err) ||
-        !ref_lifecycle_field(L, lifecycle, "on_server_leave", handle->server_leave_ref, err) ||
-        !ref_lifecycle_field(L, lifecycle, "on_gui", handle->gui_ref, err)) {
-        lua_pop(L, 1);
-        close(handle);
-        return false;
-    }
     lua_pop(L, 1);
-    return true;
+    lua_pushglobaltable(L);
+    const int globals = lua_gettop(L);
+    lua_getglobal(L, "load");
+    const bool uses_standard_load = standard_load && lua_tocfunction(L, -1) == standard_load;
+    lua_pop(L, 1);
+
+    const bool valid =
+        (uses_standard_load || ref_lifecycle_field(L, globals, "load", handle->init_ref, err)) &&
+        ref_lifecycle_field(L, globals, "on_ResetEffects", handle->reset_effects_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_save", handle->save_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_load", handle->load_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_world_save", handle->world_save_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_world_load", handle->world_load_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_world_exit", handle->world_exit_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_server_join", handle->server_join_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_server_leave", handle->server_leave_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_gui", handle->gui_ref, err);
+    lua_pop(L, 1);
+    if (!valid)
+        close(handle);
+    return valid;
 }
 
-void call_init(lua_mod_handle_t *handle) {
-    if (!handle || !handle->L)
+bool call_init(lua_mod_handle_t *handle) {
+    if (handle->init_ref == LUA_NOREF)
+        return true;
+
+    lua_State *L = handle->L;
+    lualoader::StateLock lock(L);
+    const int base = lua_gettop(L);
+    lua_pushcfunction(L, traceback);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, handle->init_ref);
+    handle->registering = true;
+    const int result = lua_pcall(L, 0, 0, base + 1);
+    handle->registering = false;
+    if (result != LUA_OK)
+        LOG_ERROR("[lua] load failed for {}: {}", handle->mod_id, lua_tostring(L, -1));
+    lua_settop(L, base);
+    return result == LUA_OK;
+}
+
+namespace {
+
+constexpr char player_metatable[] = "LuaLoader.Schema3.Player";
+
+struct PlayerView {
+    patch_handle_t player;
+    patch_handle_t mana_field;
+};
+
+PlayerView *check_mana_property(lua_State *L) {
+    auto *view = static_cast<PlayerView *>(luaL_checkudata(L, 1, player_metatable));
+    luaL_argcheck(L, view->player != nullptr, 1, "player is only valid during the event");
+    luaL_argcheck(L, std::strcmp(luaL_checkstring(L, 2), "mana") == 0, 2, "unknown player property");
+    return view;
+}
+
+int read_player_property(lua_State *L) {
+    const auto *view = check_mana_property(L);
+    int32_t value = 0;
+    patchlib_field_get_value(view->mana_field, view->player, &value);
+    lua_pushinteger(L, value);
+    return 1;
+}
+
+int write_player_property(lua_State *L) {
+    const auto *view = check_mana_property(L);
+    const lua_Integer value = luaL_checkinteger(L, 3);
+    luaL_argcheck(L, value >= 0 && value <= std::numeric_limits<int32_t>::max(), 3,
+                  "mana must be a non-negative 32-bit integer");
+    auto mana = static_cast<int32_t>(value);
+    patchlib_field_set_value(view->mana_field, view->player, &mana);
+    return 0;
+}
+
+} // namespace
+
+void call_reset_effects(lua_mod_handle_t *handle, patch_handle_t player, patch_handle_t mana_field) {
+    lua_State *L = handle->L;
+    if (!L)
         return;
-    protected_call(handle->L, handle->init_ref, "lifecycle.init");
+
+    lualoader::StateLock lock(L);
+    const int base = lua_gettop(L);
+
+    // 回调结束前保留一份强引用，使保存到 Lua 变量里的视图也能安全失效。
+    auto *view = static_cast<PlayerView *>(lua_newuserdatauv(L, sizeof(PlayerView), 0));
+    *view = {player, mana_field};
+    if (luaL_newmetatable(L, player_metatable)) {
+        lua_pushcfunction(L, read_player_property);
+        lua_setfield(L, -2, "__index");
+        lua_pushcfunction(L, write_player_property);
+        lua_setfield(L, -2, "__newindex");
+        lua_pushliteral(L, "Player");
+        lua_setfield(L, -2, "__metatable");
+    }
+    lua_setmetatable(L, -2);
+
+    lua_pushcfunction(L, traceback);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, handle->reset_effects_ref);
+    lua_pushvalue(L, base + 1);
+    const int result = lua_pcall(L, 1, 0, base + 2);
+    view->player = nullptr;
+    if (result != LUA_OK)
+        LOG_ERROR("[lua] on_ResetEffects failed for {}: {}", handle->mod_id, lua_tostring(L, -1));
+    lua_settop(L, base);
 }
 
 void call_on_save(lua_mod_handle_t *handle) {
@@ -354,6 +422,8 @@ void close(lua_mod_handle_t *handle) {
         handle->L = nullptr;
     }
     // 4) 清掉注册表引用/网络回调，避免悬垂。
+    handle->initialized = false;
+    handle->reset_effects_ref = LUA_NOREF;
     handle->init_ref = LUA_NOREF;
     handle->save_ref = LUA_NOREF;
     handle->load_ref = handle->world_save_ref = handle->world_load_ref = LUA_NOREF;

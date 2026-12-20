@@ -1,20 +1,26 @@
-# `mod.recipe`：添加任意配方
+# 配方
 
-> [← API 索引](README.md)
-
-不限于自定义物品，**原版物品**也可以加配方：
+在 `load()` 中添加配方。原版内容用数字 ID，自定义内容用名称：
 
 ```lua
-mod.recipe.add{
-    result    = 8,                              -- 产物 id，或 { id = 8, count = 3 }
-    materials = { { id = 9, count = 1 },        -- 材料：{ id, count }；9 = 木材
-                  { id = 23, count = 1 } },     -- 23 = 凝胶
-    station   = -1,                             -- 合成站方块 id；-1 = 无
-}
-
+function load()
+    mod.recipe.add {
+        result = "lzup333.lualoader:example.charms:copper_charm",
+        materials = {
+            { id = 20, count = 5 },
+            { id = "lzup333.lualoader:example.gems:green_gem", count = 2 },
+        },
+        station = "lzup333.lualoader:example.workshops:gem_workbench",
+    }
+end
 ```
 
-- 可以在 `setup()` 里调用；配方会在**下一次游戏重建配方表**（进世界/加入服务器/换语言）时生效。
-- 卸载 Mod 时自动清理它注册的配方，不需要手动删除。
-- 一条配方只写一个产物；要多个产物就调多次 `add`。
-- `materials` 至少一项；材料数量上限与游戏一致（通常 15 种）。
+`result` 是物品名或 ID；也可写 `{ id = ..., count = ... }` 设置产出数量。
+`materials` 是材料列表。`station` 是图格名或 ID，省略表示徒手制作。
+
+## 内容引用
+
+- 原版内容用数字 ID，例如 `20`。
+- 自定义内容用 `loader_id:mod_id:name`，依次填写加载器包名、Mod 包名和注册时的 `name`。引用自己的内容也要写全。
+
+LuaLoader 在内核分配 ID 后解析名称。不同加载器或 Mod 可以注册同名内容，完整名称会明确指向其中一个。同一加载器下，同一个 Mod 的同类内容不能重名。请在 Mod 清单中声明所需依赖。

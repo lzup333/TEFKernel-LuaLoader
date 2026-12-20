@@ -23,6 +23,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "tefkernel/patchlib/type.h"
+
 extern "C" {
 #include "lua.h"
 #include "lauxlib.h"
@@ -34,7 +36,7 @@ namespace lualoader {
 struct lua_mod_info_t {
     int version_code{1};
     std::string version{"1.0.0"};
-    int api_version{2};
+
 };
 
 /// 单个 Lua Mod 的运行时句柄
@@ -49,15 +51,18 @@ struct lua_mod_handle_t {
     std::string arch;        ///< 运行架构（arm64/arm/x64/x86/unknown）
     lua_State *L{nullptr};   ///< 该 Mod 独立的 Lua 状态机
     lua_mod_info_t info;
-    int init_ref{LUA_NOREF};                            ///< 入口模块返回值中的 init
-    int save_ref{LUA_NOREF};                            ///< 入口模块返回值中的 on_save
+    int reset_effects_ref{LUA_NOREF};
+    bool initialized{false};
+    bool registering{false};
+    int init_ref{LUA_NOREF};                            ///< 全局 load
+    int save_ref{LUA_NOREF};                            ///< 全局 on_save
     int load_ref{LUA_NOREF};
     int world_save_ref{LUA_NOREF};
     int world_load_ref{LUA_NOREF};
     int world_exit_ref{LUA_NOREF};
     int server_join_ref{LUA_NOREF};
     int server_leave_ref{LUA_NOREF};
-    int gui_ref{LUA_NOREF};                             ///< 入口模块返回值中的 on_gui
+    int gui_ref{LUA_NOREF};                             ///< 全局 on_gui
     std::unordered_map<std::string, int> net_recv_refs; ///< mod.net.on 按频道注册的服务端收包回调
     std::vector<int> hook_slots;                        ///< 该 Mod 申请的钩子槽位（用于卸载时清理）
 };
@@ -75,16 +80,17 @@ namespace lua_engine {
  */
 bool load(lua_mod_handle_t *handle, const std::string &config_path, const std::string &private_dir, std::string &err);
 
-/// 调用入口生命周期表的 init(mod)（若存在）
-void call_init(lua_mod_handle_t *handle);
+/// 调用全局 load()（若存在）
+bool call_init(lua_mod_handle_t *handle);
+void call_reset_effects(lua_mod_handle_t *handle, patch_handle_t player, patch_handle_t mana_field);
 
-/// 玩家存档完成后调用入口生命周期表的 on_save(mod)（若存在）
+/// 玩家存档完成后调用全局 on_save(mod)（若存在）
 void call_on_save(lua_mod_handle_t *handle);
 void call_on_world_exit(lua_mod_handle_t *handle);
 void call_on_server_join(lua_mod_handle_t *handle, bool server_character);
 void call_on_server_leave(lua_mod_handle_t *handle);
 
-/// 调用入口生命周期表的 on_gui(mod)（若存在）；在原生 GUI 帧内执行
+/// 调用全局 on_gui(mod)（若存在）；在原生 GUI 帧内执行
 void call_on_gui(lua_mod_handle_t *handle);
 
 /// 卸载该 Mod 安装的所有钩子

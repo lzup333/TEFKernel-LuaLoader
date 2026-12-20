@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate a LuaLoader 4 / luamod schema 2 source directory."""
+"""Validate a LuaLoader 4 / luamod schema 3 source directory."""
 
 from __future__ import annotations
 
@@ -51,10 +51,11 @@ def validate(root: pathlib.Path) -> None:
     runtime = load_object(root / "luamod.json")
 
     exact_keys(runtime, ROOT_KEYS, "luamod.json")
-    if positive_int(runtime["schema_version"], "luamod.json.schema_version") != 2:
-        fail("luamod.json.schema_version: expected 2")
-    if positive_int(runtime["api_version"], "luamod.json.api_version") != 2:
-        fail("luamod.json.api_version: expected 2")
+    schema = positive_int(runtime["schema_version"], "luamod.json.schema_version")
+    if schema != 3:
+        fail("luamod.json.schema_version: expected 3")
+    if positive_int(runtime["api_version"], "luamod.json.api_version") != schema:
+        fail("luamod.json.api_version: must match schema_version")
 
     entry = runtime["entry"]
     if not isinstance(entry, str) or not entry or "\\" in entry or pathlib.PurePosixPath(entry).is_absolute():

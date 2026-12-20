@@ -1,34 +1,66 @@
-# `mod.item`：自定义物品
+# 物品
 
-> [← API 索引](README.md)
-
-在入口生命周期的 `init` 阶段注册：
+在 `load()` 中注册。属性直接写在表里
+`Terraria.Item` 字段。
 
 ```lua
-mod.item.register{
-    name    = "test_sword",        -- 必填，同 Mod 内唯一
-    texture = "sword.png",         -- PNG；不放用内核占位贴图
-    tooltip = true,                -- 显示简介
-    sacrifice = 1,                 -- 研究所需数量；0 不可研究
-    damage = 25, useTime = 20, useStyle = 1, autoReuse = true,
-    melee = true, rare = 2, maxStack = 1,
-    can_use = function(player, item, ignore_cursed) return true end,
-    use_sound = "Item1",           -- Item.UseSound = SoundID.Item1；写 SoundID 字段名
-    language = { en = { name = "Test Sword", tooltip = "..." },
-                 zh = { name = "测试之剑", tooltip = "..." } },
-    recipe  = { result = 1, materials = { { id = 9, count = 10 } }, station = 18 },
-
-    animation = { ticks = 8, frames = 9 },   -- 竖向帧图；texture 高度须被 frames 整除
-}
+function load()
+    mod.item.register {
+        name = "copper_charm",
+        texture = "copper_charm.png",
+        damage = 12,
+        useTime = 20,
+        useAnimation = 20,
+        useStyle = 1,
+        autoReuse = true,
+        maxStack = 1,
+        rare = 1,
+        tooltip = true,
+        use_sound = "Item1",
+        language = {
+            en = { name = "Copper Charm", tooltip = "A simple charm." },
+            zh = { name = "铜护符", tooltip = "一枚普通的护符。" },
+        },
+    }
+end
 ```
 
-> **1.4.6 注意**：`Item.width` / `Item.height` 已被原版移除，不能再注册；
-> `Projectile` / `NPC` 的 width/height 不受影响。
+常用选项：
 
-- `Terraria.Item` 的实例字段直接写在注册表顶层；未知字段或值类型不符会让注册立即失败。
-- `shoot` 可直接写本 Mod 的弹幕内部名；`create_tile` 可直接写本 Mod 的图格内部名，Loader 会在运行时 ID 分配后解析。
-- **只写 `use` 回调不会让物品自动可用**：必须同时给合法的 `useStyle` / `useTime` / `useAnimation`（建议再加 `autoReuse`）；否则游戏不会进入使用流程，`use` 永远不触发。消耗品再加 `consumable = true`。
-- `use_sound`：写 `Terraria.ID.SoundID` 的字段名（如 `"Item1"` / `"Item2"`），内核会写入 `Item.UseSound`；不写则沿用原版默认。
-- 语言键：`en/de/it/fr/es/ru/zh/pt/pl/ja/ko/zh-tw`。
-- PNG 放 `Resources/Image/` 或 `Resources/lib/Image/`；解码为 RGBA32（Android 自动 Y 翻转,因为不翻转贴图就是反的！翻转是修正处理）。
-- `mod.item.runtime_id(name)` 取内核分配的 ID（注册阶段通常为 -1）。
+| 字段 | 作用 |
+|---|---|
+| `name` | Mod 内唯一名称，必填 |
+| `texture` | 物品贴图 PNG |
+| `language` | 名称和提示文字 |
+| `tooltip` | 是否显示提示文字 |
+| `sacrifice` | 研究所需数量 |
+| `use_sound` | 原版音效名，如 `Item1` |
+| `shoot` | 原版弹幕 ID 或自定义弹幕完整名称 |
+| `create_tile` | 原版图格 ID 或自定义图格完整名称 |
+| `prefixes` | 词缀池：`melee`、`spear`、`ranged`、`magic`、`summon`、`thrown`、`accessory` |
+
+图片放在 `Resources/Image/`。
+
+## 回调
+
+```lua
+local function use_item(player, item)
+    mod.info("使用了铜护符")
+end
+
+function load()
+    mod.item.register {
+        name = "copper_charm",
+        useStyle = 1,
+        useTime = 20,
+        useAnimation = 20,
+        use = use_item,
+    }
+end
+```
+
+回调收到原版玩家和物品对象句柄；读写其它原版字段时使用 [PatchLib](patch.md)。
+`can_use(player, item, ignore_cursed)` 返回 `false` 时禁止使用。`use` 在原版使用流程中调用。
+只设置回调不会让物品可用；还要设置合适的 `useStyle`、`useTime` 和 `useAnimation`。
+
+注册成功返回 `true`。物品名可用于配方材料和产物。

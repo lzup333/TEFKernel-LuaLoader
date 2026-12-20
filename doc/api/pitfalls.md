@@ -1,9 +1,8 @@
-# 常见陷阱
+# 常见问题
 
-> [← API 索引](README.md)
-
-- **Android 字段读写必须显式写类型**。
-- **不要跨帧缓存 hook 里的 `instance`**——用 `retain` 或 `copy = true`。
-- `copy`/`retain` 是同对象的另一个句柄，读写仍作用于原对象。
-- 想改动**不被原版每帧逻辑覆盖**用 `postfix`；想拦截用 `prefix` 返回 `true`。
-- 字段/方法可能因版本差异缺失，取不到记得判空。
+- 内容和配方要在 `load()` 中注册。
+- 自定义内容一律用 `loader_id:mod_id:name` 引用。
+- 物品使用回调不会替你设置使用方式。按原版需要设置 `useStyle`、`useTime` 和 `useAnimation`。
+- PatchLib 的托管对象句柄可能只在本次回调中有效。需要跨帧保留时使用 `mod.patch.retain()`。
+- Android 读写字段时显式填写类型，例如 `int32`。
+- 联机时由服务端修改世界。客机需要通过 `mod.net` 发起请求。

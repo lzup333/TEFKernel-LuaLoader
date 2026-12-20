@@ -11,7 +11,7 @@ namespace lualoader::lua_api {
 //     no_ai     = false,                -- true = 不接管 AI（沿用原版 aiStyle）
 //     width=16, height=16, damage=10, timeLeft=300,
 //     ai        = function(projectile) end,  -- 每帧；装了 ai 则跳过原版 AI
-//   } -> runtime_id | nil
+//   } -> true | nil
 // ========================================================================
 
 /// 内核以 terraria_projectile_handle_t* 回调，故 projectile 必须是首成员。
@@ -31,7 +31,6 @@ struct LuaProjectileEntry {
     int tex_w, tex_h;
     bool tex_tried;
     bool registered;
-    int runtime_id;
 };
 
 static std::vector<LuaProjectileEntry *> g_lua_projectiles;
@@ -168,9 +167,10 @@ static patch_handle_t lua_projectile_get_texture(terraria_projectile_handle_t *c
     return asset;
 }
 
-/// mod.projectile.register{ ... } -> runtime_id
+/// mod.projectile.register{ ... } -> true | nil
 /// 保存默认字段/回调/贴图/AI，交给内核分配弹幕运行时 ID。
 static int l_projectile_register(lua_State *L) {
+    require_content_registration(L);
     luaL_checktype(L, 1, LUA_TTABLE);
     lua_mod_handle_t *handle = get_handle(L);
     if (!handle)
@@ -198,7 +198,6 @@ static int l_projectile_register(lua_State *L) {
     e->tex_w = e->tex_h = 0;
     e->tex_tried = false;
     e->registered = false;
-    e->runtime_id = -1;
 
     // no_ai：true = 不接管 AI，沿用原版 aiStyle
     lua_getfield(L, 1, "no_ai");
@@ -325,36 +324,14 @@ static int l_projectile_register(lua_State *L) {
     }
 
     e->registered = true;
-    e->runtime_id = e->projectile.runtime_id;
     g_lua_projectiles.push_back(e);
-    LOG_INFO("[mod.projectile] 已注册 {} (runtime_id={})", proj_name, e->runtime_id);
-    lua_pushinteger(L, e->runtime_id);
-    return 1;
-}
-
-/// mod.projectile.runtime_id(name) -> int | nil
-int find_projectile_runtime_id(const lua_mod_handle_t *owner, const std::string &name) {
-    for (LuaProjectileEntry *e : g_lua_projectiles) {
-        if (e->owner == owner && e->name == name && e->projectile.runtime_id >= 0)
-            return e->projectile.runtime_id;
-    }
-    return -1;
-}
-
-static int l_projectile_runtime_id(lua_State *L) {
-    const char *name = luaL_checkstring(L, 1);
-    lua_mod_handle_t *handle = get_handle(L);
-    const int id = find_projectile_runtime_id(handle, name);
-    if (id >= 0)
-        lua_pushinteger(L, id);
-    else
-        lua_pushnil(L);
+    LOG_INFO("[mod.projectile] 已注册 {}", proj_name);
+    lua_pushboolean(L, true);
     return 1;
 }
 
 static const luaL_Reg mod_projectile_functions[] = {
     {"register", l_projectile_register},
-    {"runtime_id", l_projectile_runtime_id},
     {nullptr, nullptr},
 };
 

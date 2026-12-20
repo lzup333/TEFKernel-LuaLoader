@@ -136,14 +136,12 @@ struct LuaTileEntry {
     std::string drop_item_name;
     std::vector<int> merge_ids;
     std::vector<std::string> merge_names;
-    std::vector<const char *> merge_name_ptrs;
     std::vector<int> adj_ids;
     std::vector<std::string> adj_names;
     int on_drop_ref = LUA_NOREF;
     int on_interact_ref = LUA_NOREF;
     std::map<int, std::string> lang; // culture -> map name
     bool registered = false;
-    int runtime_id = -1;
 };
 
 static std::vector<LuaTileEntry *> g_lua_tiles;
@@ -259,24 +257,31 @@ static void read_rgb_triple(lua_State *L, int tbl_idx, const char *field_name, b
     lua_pop(L, 1);
 }
 
-int find_tile_runtime_id(const lua_mod_handle_t *owner, const std::string &name) {
-    if (!owner || name.empty())
-        return -1;
-    for (LuaTileEntry *e : g_lua_tiles) {
-        if (e && e->owner == owner && e->name == name)
-            return e->tile.runtime_id;
-    }
-    return -1;
-}
-
 static void lua_tile_init_static(terraria_tile_handle_t *current) {
     LuaTileEntry *e = tile_from_handle(current);
     if (!e)
         return;
-    e->runtime_id = e->tile.runtime_id;
+    if (!e->drop_item_name.empty()) {
+        const int item = resolve_content_id(TERRARIA_CONTENT_ITEM, e->drop_item_name);
+        if (item > 0)
+            e->tile.drop_item_id = item;
+        else
+            LOG_WARN("[mod.tile] {}: unresolved drop {}", e->name, e->drop_item_name);
+    }
+    for (const auto &name : e->merge_names) {
+        const int id = resolve_content_id(TERRARIA_CONTENT_TILE, name);
+        if (id >= 0)
+            e->merge_ids.push_back(id);
+        else
+            LOG_WARN("[mod.tile] {}: unresolved merge target {}", e->name, name);
+    }
+    e->merge_names.clear();
+    e->tile.merge_with_ids = e->merge_ids.empty() ? nullptr : e->merge_ids.data();
+    e->tile.merge_with_count = static_cast<int>(e->merge_ids.size());
+
     if (!e->adj_names.empty()) {
         for (const auto &tname : e->adj_names) {
-            const int tid = find_tile_runtime_id(e->owner, tname);
+            const int tid = resolve_content_id(TERRARIA_CONTENT_TILE, tname);
             if (tid >= 0)
                 e->adj_ids.push_back(tid);
         }
@@ -356,7 +361,7 @@ static bool lua_tile_get_drop(terraria_tile_handle_t *current, int x, int y,
         handled = true;
     } else if (lua_type(L, r1_idx) == LUA_TSTRING) {
         const char *iname = lua_tostring(L, r1_idx);
-        const int id = iname ? find_item_runtime_id(e->owner, iname) : -1;
+        const int id = iname ? resolve_content_id(TERRARIA_CONTENT_ITEM, iname) : -1;
         if (id > 0) {
             const int stack = lua_isnumber(L, r2_idx) ? static_cast<int>(lua_tointeger(L, r2_idx)) : 1;
             if (out_item_id) *out_item_id = id;
@@ -432,6 +437,7 @@ void shutdown_tile_hooks() {
 }
 
 static int l_tile_register(lua_State *L) {
+    require_content_registration(L);
     luaL_checktype(L, 1, LUA_TTABLE);
     lua_mod_handle_t *handle = get_handle(L);
     if (!handle)
@@ -523,11 +529,8 @@ static int l_tile_register(lua_State *L) {
         const int id = static_cast<int>(lua_tointeger(L, -1));
         e->tile.drop_item_id = (id > 0) ? id : -1;
     } else if (lua_type(L, -1) == LUA_TSTRING) {
-        const char *s = lua_tostring(L, -1);
-        if (s && *s) {
-            e->drop_item_name = s;
-            e->tile.drop_item_name = e->drop_item_name.c_str();
-        }
+        e->drop_item_name = check_content_reference(L, -1);
+        e->tile.drop_item_id = -1;
     } else if (lua_istable(L, -1)) {
         lua_getfield(L, -1, "id");
         if (lua_isnil(L, -1)) {
@@ -542,11 +545,8 @@ static int l_tile_register(lua_State *L) {
             const int id = static_cast<int>(lua_tointeger(L, -1));
             e->tile.drop_item_id = (id > 0) ? id : -1;
         } else if (lua_type(L, -1) == LUA_TSTRING) {
-            const char *s = lua_tostring(L, -1);
-            if (s && *s) {
-                e->drop_item_name = s;
-                e->tile.drop_item_name = e->drop_item_name.c_str();
-            }
+            e->drop_item_name = check_content_reference(L, -1);
+            e->tile.drop_item_id = -1;
         }
         lua_pop(L, 1);
 
@@ -578,20 +578,12 @@ static int l_tile_register(lua_State *L) {
                 if (id >= 0)
                     e->merge_ids.push_back(id);
             } else if (lua_type(L, -1) == LUA_TSTRING) {
-                const char *s = lua_tostring(L, -1);
-                if (s && *s)
-                    e->merge_names.emplace_back(s);
+                e->merge_names.emplace_back(check_content_reference(L, -1));
             }
             lua_pop(L, 1);
         }
     }
     lua_pop(L, 1);
-    for (const auto &mn : e->merge_names)
-        e->merge_name_ptrs.push_back(mn.c_str());
-    e->tile.merge_with_ids = e->merge_ids.empty() ? nullptr : e->merge_ids.data();
-    e->tile.merge_with_count = static_cast<int>(e->merge_ids.size());
-    e->tile.merge_with_names = e->merge_name_ptrs.empty() ? nullptr : e->merge_name_ptrs.data();
-    e->tile.merge_with_names_count = static_cast<int>(e->merge_name_ptrs.size());
 
     lua_getfield(L, 1, "adj_tiles");
     if (lua_istable(L, -1)) {
@@ -603,9 +595,7 @@ static int l_tile_register(lua_State *L) {
                 if (id >= 0)
                     e->adj_ids.push_back(id);
             } else if (lua_type(L, -1) == LUA_TSTRING) {
-                const char *s = lua_tostring(L, -1);
-                if (s && *s)
-                    e->adj_names.emplace_back(s);
+                e->adj_names.emplace_back(check_content_reference(L, -1));
             }
             lua_pop(L, 1);
         }
@@ -719,64 +709,18 @@ static int l_tile_register(lua_State *L) {
     }
 
     e->registered = true;
-    e->runtime_id = e->tile.runtime_id;
     g_lua_tiles.push_back(e);
     if (!e->lang.empty()) {
         ensure_tile_language_hook();
         rebuild_tile_language_cache();
     }
-    LOG_INFO("[mod.tile] 已注册 {} (runtime_id={})", tile_name, e->runtime_id);
-    lua_pushinteger(L, e->runtime_id);
-    return 1;
-}
-
-static int l_tile_runtime_id(lua_State *L) {
-    const char *arg1 = luaL_checkstring(L, 1);
-    const char *arg2 = luaL_optstring(L, 2, nullptr);
-    if (arg2 && *arg2) {
-        terraria_tile_handle_t *t = terraria_tile_manager_find_tile(LUALOADER_PKG_ID, arg1, arg2);
-        if (t && t->runtime_id >= 0) {
-            lua_pushinteger(L, t->runtime_id);
-            return 1;
-        }
-        lua_pushnil(L);
-        return 1;
-    }
-
-    lua_mod_handle_t *handle = get_handle(L);
-    const int rid = find_tile_runtime_id(handle, arg1);
-    if (rid >= 0)
-        lua_pushinteger(L, rid);
-    else
-        lua_pushnil(L);
-    return 1;
-}
-
-static int l_tile_set_merge(lua_State *L) {
-    lua_mod_handle_t *handle = get_handle(L);
-    auto resolve_arg = [&](int idx) -> int {
-        if (lua_type(L, idx) == LUA_TNUMBER)
-            return static_cast<int>(lua_tointeger(L, idx));
-        if (lua_type(L, idx) == LUA_TSTRING)
-            return find_tile_runtime_id(handle, lua_tostring(L, idx));
-        return -1;
-    };
-    const int id_a = resolve_arg(1);
-    const int id_b = resolve_arg(2);
-    if (id_a < 0 || id_b < 0) {
-        lua_pushboolean(L, 0);
-        return 1;
-    }
-    const bool merge = lua_isnoneornil(L, 3) ? true : (lua_toboolean(L, 3) != 0);
-    terraria_tile_manager_set_merge(id_a, id_b, merge);
-    lua_pushboolean(L, 1);
+    LOG_INFO("[mod.tile] 已注册 {}", tile_name);
+    lua_pushboolean(L, true);
     return 1;
 }
 
 static const luaL_Reg mod_tile_functions[] = {
     {"register", l_tile_register},
-    {"runtime_id", l_tile_runtime_id},
-    {"set_merge", l_tile_set_merge},
     {nullptr, nullptr},
 };
 
