@@ -1,7 +1,0 @@
-{
-  "schema_version": 3,
-  "entry": "main.lua",
-  "api_version": 3,
-  "version": { "name": "1.0.0", "code": 1 },
-  "multiplayer": { "safe": false }
-}
