@@ -28,6 +28,8 @@ struct LuaItemEntry {
     std::vector<LuaItemFieldValue> defaults;
     int can_use_ref;
     int use_ref;
+    int equip_effect_ref = LUA_NOREF;
+    int armor_effect_ref = LUA_NOREF;
     std::string texture_path;
     std::vector<unsigned char> tex_pixels;
     int tex_w, tex_h;
@@ -849,8 +851,82 @@ static int l_item_register(lua_State *L) {
     return 1;
 }
 
+static void lua_item_effect(patch_handle_t player, patch_handle_t item, bool armor) {
+    static const auto cls = patchlib_type_get_type("Terraria", "Item");
+    static const auto field = patchlib_type_get_field(cls, "type");
+    if (!patchlib_is_valid(field)) return;
+    int type = 0;
+    patchlib_field_get_value(field, item, &type);
+    if (type <= 0) return;
+    for (auto *e : g_lua_items) {
+        if (e->item.runtime_id != type) continue;
+        const int ref = armor ? e->armor_effect_ref : e->equip_effect_ref;
+        if (ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner)) return;
+        lualoader::StateLock lock(e->L);
+        lua_rawgeti(e->L, LUA_REGISTRYINDEX, ref);
+        push_handle(e->L, player);
+        push_handle(e->L, item);
+        pcall_log(e->L, 2, 0, armor ? "mod.item.armor_effect" : "mod.item.equip_effect");
+        return;
+    }
+}
+
+static void lua_accessory_effect(patch_handle_t player, patch_handle_t item) {
+    lua_item_effect(player, item, false);
+}
+
+static void lua_armor_effect(patch_handle_t player, patch_handle_t head) {
+    lua_item_effect(player, head, true);
+}
+
+static LuaItemEntry *check_own_item(lua_State *L, int arg) {
+    const char *name = luaL_checkstring(L, arg);
+    const auto *owner = get_handle(L);
+    for (auto *e : g_lua_items)
+        if (e->owner == owner && e->name == name) return e;
+    luaL_argerror(L, arg, "需要当前 Mod 已注册的物品名");
+    return nullptr;
+}
+
+static int l_item_equip_effect(lua_State *L) {
+    require_content_registration(L);
+    auto *e = check_own_item(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    if (e->equip_effect_ref != LUA_NOREF)
+        return luaL_error(L, "物品已注册装备效果");
+    if (!terraria_item_manager_set_equip_effect ||
+        !terraria_item_manager_set_equip_effect(&e->item, lua_accessory_effect))
+        return luaL_error(L, "内核未启用装备效果");
+    lua_pushvalue(L, 2);
+    e->equip_effect_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+static int l_item_armor_effect(lua_State *L) {
+    require_content_registration(L);
+    auto *head = check_own_item(L, 1);
+    auto *body = check_own_item(L, 2);
+    auto *legs = check_own_item(L, 3);
+    luaL_checktype(L, 4, LUA_TFUNCTION);
+    if (head == body || head == legs || body == legs)
+        return luaL_error(L, "套装需要三件不同的物品");
+    if (head->armor_effect_ref != LUA_NOREF)
+        return luaL_error(L, "每件头盔只能注册一组套装效果");
+    if (!terraria_item_manager_set_armor_effect ||
+        !terraria_item_manager_set_armor_effect(&head->item, &body->item, &legs->item,
+                                                lua_armor_effect))
+        return luaL_error(L, "内核未启用套装效果");
+    lua_pushvalue(L, 4);
+    head->armor_effect_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    lua_pushboolean(L, true);
+    return 1;
+}
+
 static const luaL_Reg mod_item_functions[] = {
     {"register", l_item_register},
+    {"equip_effect", l_item_equip_effect},
+    {"armor_effect", l_item_armor_effect},
     {nullptr, nullptr},
 };
 
@@ -870,6 +946,8 @@ void unregister_items(lua_mod_handle_t *handle) {
                 luaL_unref(handle->L, LUA_REGISTRYINDEX, e->can_use_ref);
             if (e->use_ref != LUA_NOREF)
                 luaL_unref(handle->L, LUA_REGISTRYINDEX, e->use_ref);
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->equip_effect_ref);
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->armor_effect_ref);
             unref_default_values(handle->L, e->defaults);
             if (patchlib_is_valid(e->f_shoot)) patchlib_free(e->f_shoot);
             if (patchlib_is_valid(e->f_create_tile)) patchlib_free(e->f_create_tile);

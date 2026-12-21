@@ -21,17 +21,15 @@ end
 
 ## 构建
 
-优先使用项目构建脚本：
-
 ```sh
-./build.sh -r
+./build.sh --package
 ```
 
 支持平台和打包参数以 `./build.sh --help` 与 CMake presets 为准。
 
 ## 安全
 
-LuaLoader 提供 Lua 标准库。Mod 可以访问文件、进程等系统能力。只安装可信来源的 Mod。
+LuaLoader 提供 Lua 标准库。Mod 可以访问文件、进程等系统能力。请只安装可信来源的 Mod。
 
 ## 许可证
 

@@ -175,6 +175,13 @@ DEFINE_FUNCTION(bool, terraria_item_manager_cancel_accessory_texture,
                 patch_handle_t asset)
 
 /** 外观槽位贴图是否已经写入 TextureAssets（未完成前不要把 Item.<slot>Slot 指过去） */
+typedef void (*terraria_equip_effect_fn)(patch_handle_t player, patch_handle_t item);
+DEFINE_FUNCTION(bool, terraria_item_manager_set_equip_effect,
+                terraria_item_handle_t *item, terraria_equip_effect_fn effect);
+DEFINE_FUNCTION(bool, terraria_item_manager_set_armor_effect,
+                terraria_item_handle_t *head, terraria_item_handle_t *body,
+                terraria_item_handle_t *legs, terraria_equip_effect_fn effect);
+
 DEFINE_FUNCTION(bool, terraria_item_manager_accessory_texture_ready,
                 const char *slot, int index)
 

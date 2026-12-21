@@ -1,7 +1,6 @@
 # 物品
 **注意: 1.4.6移除了宽度与高度的字段**
-在 `load()` 中注册。属性直接写在表里
-`Terraria.Item` 字段。
+在 `load()` 中注册。原版 `Terraria.Item` 属性直接写在注册表里。
 
 ```lua
 function load()
@@ -64,3 +63,7 @@ end
 只设置回调不会让物品可用；还要设置合适的 `useStyle`、`useTime` 和 `useAnimation`。
 
 注册成功返回 `true`。物品名可用于配方材料和产物。
+
+## 装备与套装效果
+
+外观槽位、翅膀参数、功能饰品和三件套回调见 [装备、饰品与翅膀](equipment.md)。

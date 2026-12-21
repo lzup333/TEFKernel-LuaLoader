@@ -15,6 +15,7 @@
 | 功能 | 文档 |
 |---|---|
 | 物品 | [item.md](item.md) |
+| 装备、饰品与翅膀 | [equipment.md](equipment.md) |
 | 弹幕 | [projectile.md](projectile.md) |
 | Buff | [buff.md](buff.md) |
 | NPC | [npc.md](npc.md) |

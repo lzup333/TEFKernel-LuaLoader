@@ -24,7 +24,7 @@ LuaLoader 本体以 **AGPL-3.0-or-later** 发布，完整许可见 [`LICENSE`](L
 | --- | --- | --- |
 | `LICENSES/AGPL-3.0.txt` | LuaLoader 本体 / TEFKernel(AGPL 部分) | <https://www.gnu.org/licenses/agpl-3.0.txt> |
 | `LICENSES/MIT-lua.txt` | Lua 5.5.1 | `lib/lua-5.5.1/src/lua.h`（随附源文件，版本匹配） |
-| [`LICENSES/MIT-libffi.txt`](LICENSES/MIT-libffi.txt) | libffi 3.8.3 | [随附的上游许可证](lib/libffi/LICENSE) |
+| `LICENSES/MIT-libffi.txt`(LICENSES/MIT-libffi.txt) | libffi 3.8.3 | [随附的上游许可证](lib/libffi/LICENSE) |
 | `LICENSES/MIT-spdlog.txt` | spdlog v1.17.0 | <https://raw.githubusercontent.com/gabime/spdlog/v1.17.0/LICENSE> |
 | `LICENSES/MIT-fmt.txt` | {fmt} 12.1.0 | <https://raw.githubusercontent.com/fmtlib/fmt/12.1.0/LICENSE> |
 | `LICENSES/MIT-json.txt` | nlohmann/json v3.12.0 | <https://raw.githubusercontent.com/nlohmann/json/v3.12.0/LICENSE.MIT> |
