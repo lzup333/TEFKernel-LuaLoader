@@ -4,6 +4,7 @@
 #include <climits>
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace lualoader::lua_api {
 namespace {
@@ -17,12 +18,12 @@ struct Page {
     lua_mod_handle_t *owner = nullptr;
     lua_State *state = nullptr;
     std::string title;
-    std::array<Row, 16> rows;
-    std::array<terraria_mod_setting_t, 16> descriptions{};
+    std::vector<Row> rows;
+    std::vector<terraria_mod_setting_t> descriptions;
     int change = LUA_NOREF;
     terraria_mod_settings_t native{};
 };
-constexpr size_t max_pages = 16;
+constexpr size_t max_pages = TERRARIA_MOD_SETTINGS_MAX_PAGES;
 std::array<std::unique_ptr<Page>, max_pages> pages;
 
 template<size_t Slot>
@@ -143,8 +144,10 @@ int register_page(lua_State *L) {
         return fail(L, "this kernel does not support mod settings");
     auto pending = std::make_unique<Page>();
     const auto count = lua_rawlen(L, 2);
-    if (!text_at(L, 1, pending->title) || !count || count > pending->rows.size())
-        return fail(L, "expected a title and 1–16 settings");
+    if (!text_at(L, 1, pending->title) || !count || count > TERRARIA_MOD_SETTINGS_MAX_ROWS)
+        return fail(L, "expected a title and 1–128 settings");
+    pending->rows.resize(static_cast<size_t>(count));
+    pending->descriptions.resize(static_cast<size_t>(count));
     for (size_t i = 0; i < count; ++i) {
         const int top = lua_gettop(L);
         lua_rawgeti(L, 2, static_cast<lua_Integer>(i + 1));
