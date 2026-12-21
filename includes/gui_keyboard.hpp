@@ -16,9 +16,11 @@ namespace lualoader::gui::kbd {
     /// 能否读取物理键盘（Terraria 的 PlayerInput.GetPressedKeys 可用时为真）
     bool supported();
 
-    /// 打开/关闭文本输入模式（PlayerInput.WritingText）：
-    /// 为 true 时游戏会清空热键输入，避免打字时误触游戏操作。
-    void set_text_mode(bool on);
+    /// PC 优先使用原版文本编辑；不可用时返回 false，交给物理键盘后备路径。
+    bool poll_native(std::string &text, bool &finished);
+
+    /// 在原版采样后恢复编辑标记，避免绘制聊天时关闭正在使用的输入法。
+    void keep_native_focus();
 
     /// 清空按键边沿状态（开始/结束编辑时调用）
     void reset();

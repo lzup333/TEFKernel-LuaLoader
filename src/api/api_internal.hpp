@@ -167,6 +167,7 @@ void add_patch_struct(lua_State *L);
 void add_patch_hook(lua_State *L);
 void add_net(lua_State *L);
 void add_recipe(lua_State *L);
+void add_settings(lua_State *L);
 void add_item(lua_State *L);
 void add_audio(lua_State *L);
 patch_handle_t resolve_vanilla_sound(const char *name);

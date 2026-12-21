@@ -42,6 +42,7 @@ set(LUALOADER_SOURCES
         src/api/api_patch_struct.cpp
         src/api/api_patch_hook.cpp
         src/api/api_item.cpp
+        src/api/api_settings.cpp
         src/api/api_audio.cpp
         src/api/api_recipe.cpp
         src/api/api_projectile.cpp

@@ -4,7 +4,7 @@
  *
  * 通过 Terraria 的 PlayerInput.GetPressedKeys() 读取物理键盘按下的键，
  * 自行做边沿检测并映射为字符，喂给 GUI 输入框。桌面端取代自绘虚拟键盘。
- * 输入期间把 PlayerInput.WritingText 置真，令游戏清空热键输入，避免误触。
+ * PC 优先使用原版文字输入；物理键盘映射仅作后备。
  *******************************************************************************/
 
 #include "gui_keyboard.hpp"
@@ -17,6 +17,8 @@
 #include "tefkernel/patchlib/method.h"
 #include "tefkernel/patchlib/struct/array.h"
 #include "tefkernel/patchlib/struct/list.h"
+#include "tefkernel/patchlib/struct/string.h"
+#include <cstdlib>
 #include "tefkernel/patchlib/type.h"
 
 namespace {
@@ -30,6 +32,25 @@ patch_handle_t t_main_keys = PATCH_NULL;    // Terraria.Main 类型句柄（keyI
 // 输入法(IME)提交字符缓存：Main.keyInt / Main.keyCount
 patch_handle_t f_main_key_int = PATCH_NULL;
 patch_handle_t f_main_key_count = PATCH_NULL;
+
+#if !defined(__ANDROID__)
+patch_handle_t f_main_instance, f_input_enter, f_input_escape;
+patch_handle_t m_handle_ime, m_input_text, m_clear_input;
+bool g_native_active = false;
+
+bool native_supported() {
+    return f_writing_text && f_main_instance && f_input_enter && f_input_escape &&
+           m_handle_ime && m_input_text && m_clear_input;
+}
+
+void native_text_mode(bool on) {
+    patchlib_field_set_value(f_writing_text, PATCH_NULL, &on);
+    patch_handle_t main = PATCH_NULL;
+    patchlib_field_get_value(f_main_instance, PATCH_NULL, &main);
+    if (main) patchlib_method_invoke_args(m_handle_ime, main, nullptr, nullptr);
+    patchlib_free(main);
+}
+#endif
 
 bool g_resolved = false;
 std::set<int> g_prev_keys;
@@ -72,6 +93,14 @@ void resolve() {
     if (patchlib_is_valid(t_main_keys)) {
         f_main_key_int = patchlib_type_get_field(t_main_keys, "keyInt");
         f_main_key_count = patchlib_type_get_field(t_main_keys, "keyCount");
+#if !defined(__ANDROID__)
+        f_main_instance = patchlib_type_get_field(t_main_keys, "instance");
+        f_input_enter = patchlib_type_get_field(t_main_keys, "inputTextEnter");
+        f_input_escape = patchlib_type_get_field(t_main_keys, "inputTextEscape");
+        m_handle_ime = patchlib_type_get_method_by_param_count(t_main_keys, "HandleIME", 0);
+        m_input_text = patchlib_type_get_method_by_param_count(t_main_keys, "GetInputText", 2);
+        m_clear_input = patchlib_type_get_method_by_param_count(t_main_keys, "clrInput", 0);
+#endif
         /* 桌面端 field 依附 class，t_main_keys 必须常驻到 shutdown。 */
     }
     LOG_INFO("[kbd] resolve: Main.keyInt={} Main.keyCount={}", patchlib_is_valid(f_main_key_int) ? "ok" : "null",
@@ -138,19 +167,61 @@ namespace lualoader::gui::kbd {
 
 bool supported() {
     resolve();
+#if !defined(__ANDROID__)
+    if (native_supported()) return true;
+#endif
     return patchlib_is_valid(m_get_pressed);
 }
 
-void set_text_mode(const bool on) {
+bool poll_native(std::string &text, bool &finished) {
+#if !defined(__ANDROID__)
     resolve();
-    if (!patchlib_is_valid(f_writing_text))
-        return;
-    // 注意：游戏每帧会把 WritingText 复位，这里每次都必须真写，不能靠缓存短路。
-    bool value = on;
-    patchlib_field_set_value(f_writing_text, PATCH_NULL, &value);
+    if (!native_supported()) return false;
+    if (!g_native_active) {
+        patchlib_method_invoke_args(m_clear_input, PATCH_NULL, nullptr, nullptr);
+        g_native_active = true;
+    }
+    // 原版每帧复位 WritingText，按原版顺序重新打开 IME 后读取文本。
+    native_text_mode(true);
+    patch_handle_t old = patchlib_string_create(text.c_str()), result = PATCH_NULL;
+    bool multiline = false;
+    void *args[] = { &old, &multiline };
+    if (old && patchlib_method_invoke_args(m_input_text, PATCH_NULL, &result, args) && result) {
+        if (patchlib_string_length(result) == 0) {
+            text.clear();
+        } else if (char *updated = patchlib_string_cstr(result)) {
+            text = updated;
+            std::free(updated);
+        }
+        bool enter = false, escape = false;
+        patchlib_field_get_value(f_input_enter, PATCH_NULL, &enter);
+        patchlib_field_get_value(f_input_escape, PATCH_NULL, &escape);
+        finished = enter || escape;
+    }
+    patchlib_free(result);
+    patchlib_free(old);
+    return true;
+#else
+    (void)text;
+    (void)finished;
+    return false;
+#endif
+}
+
+void keep_native_focus() {
+#if !defined(__ANDROID__)
+    if (g_native_active) {
+        bool writing = true;
+        patchlib_field_set_value(f_writing_text, PATCH_NULL, &writing);
+    }
+#endif
 }
 
 void reset() {
+#if !defined(__ANDROID__)
+    if (g_native_active) native_text_mode(false);
+    g_native_active = false;
+#endif
     g_prev_keys.clear();
     g_shift_down = false;
     g_shift_used = false;
@@ -165,6 +236,16 @@ void shutdown() {
     patchlib_free(f_main_key_int);
     patchlib_free(f_main_key_count);
     patchlib_free(t_list_keys);
+#if !defined(__ANDROID__)
+    patchlib_free(f_main_instance);
+    patchlib_free(f_input_enter);
+    patchlib_free(f_input_escape);
+    patchlib_free(m_handle_ime);
+    patchlib_free(m_input_text);
+    patchlib_free(m_clear_input);
+    f_main_instance = f_input_enter = f_input_escape = PATCH_NULL;
+    m_handle_ime = m_input_text = m_clear_input = PATCH_NULL;
+#endif
     patchlib_free(t_main_keys);
     t_player_input = m_get_pressed = f_writing_text = f_list_items = PATCH_NULL;
     t_list_keys = t_main_keys = PATCH_NULL;

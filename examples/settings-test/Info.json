@@ -1,0 +1,10 @@
+{
+  "pkgId": "lzup333.lualoader.settingstest",
+  "name": "Lua 设置联测",
+  "author": "lzup",
+  "description": "测试 PC/PE 模组设置开关、下拉、整数输入、即时应用和重启读回。",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "dependence": [],
+  "support": { "android": { "arm64": true, "arm": false } }
+}

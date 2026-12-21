@@ -244,6 +244,7 @@ void update_after_input() {
 
 /// 主路径：PlayerInput.UpdateInput 后置（PC/PE 都在 Main.Update 前段调用）。
 void update_input_postfix(patch_handle_t, void **, void *, const patch_method_signature_t *) {
+    kbd::keep_native_focus();
     update_after_input();
 }
 
@@ -860,15 +861,17 @@ void finalize_gui_frame() {
                 g_edit.active = false;
             }
         } else if (kbd::supported()) {
-            kbd::Event ev;
-            kbd::poll(ev);
-            if (!ev.ime.empty())
+            bool finished = false;
+            if (!kbd::poll_native(g_edit.buf, finished)) {
+                kbd::Event ev;
+                kbd::poll(ev);
                 g_edit.buf += ev.ime;
-            for (char ch : ev.append)
-                g_edit.buf.push_back(ch);
-            if (ev.backspace)
-                utf8_pop_back(g_edit.buf);
-            if (ev.enter || ev.escape)
+                g_edit.buf += ev.append;
+                if (ev.backspace)
+                    utf8_pop_back(g_edit.buf);
+                finished = ev.enter || ev.escape;
+            }
+            if (finished)
                 g_edit.active = false;
         } else {
             patch_handle_t sb = read_static_object(g_gfx.f_sprite_batch);

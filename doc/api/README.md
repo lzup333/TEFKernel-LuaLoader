@@ -24,6 +24,7 @@
 | 按键和触摸按钮 | [controls.md](controls.md) |
 | 联机消息 | [net.md](net.md) |
 | 自定义音效 | [audio.md](audio.md) |
+| 游戏内设置 | [settings.md](settings.md) |
 | 游戏内界面 | [../gui.md](../gui.md) |
 | PatchLib 反射与 Hook | [patch.md](patch.md) |
 
