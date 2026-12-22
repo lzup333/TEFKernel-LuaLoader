@@ -1,5 +1,8 @@
 #include "api_internal.hpp"
 
+#include <cmath>
+#include <limits>
+
 namespace lualoader::lua_api {
 
 // ========================================================================
@@ -343,8 +346,113 @@ static int l_projectile_register(lua_State *L) {
     return 1;
 }
 
+// 使用原版实体来源与生成方法，联机由 NewProjectile 自身处理。
+static int l_projectile_spawn(lua_State *L) {
+    const auto *handle = get_handle(L);
+    if (!handle || handle->registering)
+        return luaL_error(L, "projectiles can only be spawned during gameplay");
+
+    const auto source_entity = to_handle(L, 1);
+    luaL_argcheck(L, patchlib_is_valid(source_entity), 1, "expected player, NPC or projectile handle");
+
+    int type = -1;
+    if (lua_type(L, 2) == LUA_TSTRING) {
+        type = resolve_content_id(TERRARIA_CONTENT_PROJECTILE, check_content_reference(L, 2));
+    } else {
+        const auto id = luaL_checkinteger(L, 2);
+        if (id > 0 && id <= std::numeric_limits<int>::max())
+            type = static_cast<int>(id);
+    }
+
+    const int vanilla_count = terraria_projectile_id_get_count();
+    if (type <= 0 || vanilla_count <= 0 ||
+        (type >= vanilla_count && (lua_type(L, 2) != LUA_TSTRING ||
+                                   !terraria_projectile_manager_get_projectile(type)))) {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    auto number = [L](int index, float fallback = 0.0f) {
+        const auto value = index <= 6 ? luaL_checknumber(L, index) : luaL_optnumber(L, index, fallback);
+        luaL_argcheck(L, std::isfinite(value) &&
+                         std::abs(value) <= std::numeric_limits<float>::max(),
+                      index, "expected a finite float");
+        return static_cast<float>(value);
+    };
+
+    float x = number(3);
+    float y = number(4);
+    float vx = number(5);
+    float vy = number(6);
+    const auto requested_damage = luaL_checkinteger(L, 7);
+    luaL_argcheck(L, requested_damage >= 0 &&
+                     requested_damage <= std::numeric_limits<int>::max(),
+                  7, "invalid damage");
+    int damage = static_cast<int>(requested_damage);
+    float knockback = number(8);
+    const auto requested_owner = luaL_optinteger(L, 9, -1);
+    luaL_argcheck(L, requested_owner >= -1 && requested_owner <= 255, 9, "invalid owner");
+    float ai0 = number(10);
+    float ai1 = number(11);
+    float ai2 = number(12);
+
+    // PC 的 myPlayer 为静态字段，Android 为静态属性。
+    static const auto main_type = patchlib_type_get_type("Terraria", "Main");
+    static const auto mode_field = patchlib_type_get_field(main_type, "netMode");
+    static const auto player_field = patchlib_type_get_field(main_type, "myPlayer");
+    static const auto player_getter = patchlib_type_get_method_by_param_count(main_type, "get_myPlayer", 0);
+    int mode = -1;
+    int local_player = -1;
+    if (patchlib_is_valid(mode_field))
+        patchlib_field_get_value(mode_field, PATCH_NULL, &mode);
+    if (patchlib_is_valid(player_field))
+        patchlib_field_get_value(player_field, PATCH_NULL, &local_player);
+    else if (patchlib_is_valid(player_getter))
+        patchlib_method_invoke_args(player_getter, PATCH_NULL, &local_player, nullptr);
+
+    // 省略 owner 表示由单机或服务端生成；指定 owner 则只由该玩家所在端生成。
+    int owner = requested_owner == -1 ? local_player : static_cast<int>(requested_owner);
+    if (mode < 0 || mode > 2 || local_player < 0 || local_player > 255 ||
+        owner != local_player || (requested_owner == -1 && mode == 1)) {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    static const auto projectile_type = patchlib_type_get_type("Terraria", "Projectile");
+    static const auto spawn = patchlib_type_get_method_by_param_count(projectile_type, "NewProjectile", 13);
+    static const auto source_type = patchlib_type_get_type("Terraria.DataStructures", "EntitySource_Parent");
+    static const auto constructor = patchlib_type_get_method_by_param_count(source_type, ".ctor", 1);
+    if (!patchlib_is_valid(spawn) || !patchlib_is_valid(constructor)) {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    patch_handle_t entity = source_entity;
+    patch_handle_t source = PATCH_NULL;
+    void *source_args[] = {&entity};
+    if (!patchlib_constructor_invoke(constructor, &source, source_args) || !patchlib_is_valid(source)) {
+        patchlib_free(source);
+        lua_pushnil(L);
+        return 1;
+    }
+
+    patch_handle_t modifier = PATCH_NULL;
+    void *args[] = {&source, &x, &y, &vx, &vy, &type, &damage, &knockback,
+                    &owner, &ai0, &ai1, &ai2, &modifier};
+    int result = -1;
+    const bool ok = patchlib_method_invoke_args(spawn, PATCH_NULL, &result, args);
+    patchlib_free(source);
+
+    if (ok && result >= 0 && result < 1000)
+        lua_pushinteger(L, result);
+    else
+        lua_pushnil(L);
+    return 1;
+}
+
 static const luaL_Reg mod_projectile_functions[] = {
     {"register", l_projectile_register},
+    {"spawn", l_projectile_spawn},
     {nullptr, nullptr},
 };
 

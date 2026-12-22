@@ -37,3 +37,23 @@ end
 物品的 `shoot` 可引用弹幕名。
 
 `kill_sound` 可填 [音频文件名](audio.md#自动播放)，弹幕销毁时播放。
+
+## 生成弹幕
+
+```lua
+function fire(npc, x, y)
+    mod.projectile.spawn(npc, "lzup333.lualoader:example.mod:green_orb",
+        x, y, 6, 0, 18, 1)
+end
+```
+
+`mod.projectile.spawn(source, type, x, y, vx, vy, damage, knockback, owner, ai0, ai1, ai2)`
+
+- `source`：玩家、NPC 或弹幕的对象句柄，直接使用内容回调传入的对象。
+- `type`：原版弹幕数字 ID 或自定义弹幕完整名称。
+- `x, y`：生成位置（世界像素坐标）。`vx, vy` 是初始速度。
+- `damage`：伤害，`knockback`：击退（默认 0）。
+- `owner`：玩家编号。省略或传 `-1` 时，只在单机或服务端生成，适合 NPC 发射弹幕。玩家发射或玩家弹幕生成子弹幕时，传对应玩家编号或父弹幕的 owner，只有所属玩家所在端会生成。
+- `ai0, ai1, ai2`：可选的初始 AI 参数，默认 0。
+
+成功返回弹幕在游戏中的索引（从 0 开始），失败或当前联机端无需生成时返回 `nil`。原版生成方法自动同步弹幕，调用方无需再发送生成消息。在游戏运行期间调用。

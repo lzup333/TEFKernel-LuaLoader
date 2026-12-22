@@ -121,3 +121,5 @@ attack = {
 | `frames` | 尾部为攻击保留的帧数；建议有挥击贴图用 `4`，没有则用 `0` | `4` |
 
 这套配置仅提供近战，不用于远程或魔法攻击。
+
+NPC 的 AI 可以使用 [mod.projectile.spawn](projectile.md#生成弹幕) 发射弹幕，传入当前 NPC，省略 owner 即可由服务端生成。
