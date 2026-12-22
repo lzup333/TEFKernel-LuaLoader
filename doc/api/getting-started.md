@@ -12,7 +12,7 @@ hello/
         └── main.lua
 ```
 
-## Info.json
+## Info.json (更多信息请参考TEFManager的文档)
 
 ```json
 {

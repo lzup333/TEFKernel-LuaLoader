@@ -5,19 +5,30 @@
 ## 最小示例
 
 ```lua
-local enabled, quality, amount = 1, 1, 5
+local enabled = 1
+local quality = 1
+local amount = 5
+
+local function change_setting(index, value)
+    if index == 1 then
+        enabled = value
+    elseif index == 2 then
+        quality = value
+    elseif index == 3 then
+        amount = value
+    end
+end
 
 function load()
-    local ok, err = mod.settings.register("我的设置", {
+    local rows = {
         { label = "启用", kind = "toggle", value = enabled },
         { label = "档位", kind = "choice", choices = { "低", "高" }, value = quality },
         { label = "数量", kind = "integer", min = 1, max = 20, value = amount },
-    }, function(index, value)
-        if index == 1 then enabled = value end
-        if index == 2 then quality = value end
-        if index == 3 then amount = value end
-    end)
-    if not ok then mod.warn(err) end
+    }
+    local ok, err = mod.settings.register("我的设置", rows, change_setting)
+    if not ok then
+        mod.warn(err)
+    end
 end
 ```
 
@@ -42,6 +53,8 @@ end
 | `integer` | 整数输入框 | `min` 到 `max`，含两端 | `min`、`max`：整数上下限 |
 
 ## 改值和保存
+
+上面的 `change_setting` 就是传给 `register` 的回调。比如用户修改第 2 行「档位」时，它会把新值存进 `quality`。如果 Mod 不需要接收改动，可以省略第三个参数。
 
 `on_change(index, value)` 的 `index` 是行号，从 `1` 开始；`value` 是用户提交的新值。注册时填的初始值不会触发回调，提交相同的值也不会触发。回调返回 `false` 或抛错时，菜单保留旧值；不写 `return` 也可以接受修改。
 
