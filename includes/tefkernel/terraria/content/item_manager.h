@@ -181,6 +181,10 @@ DEFINE_FUNCTION(bool, terraria_item_manager_set_equip_effect,
 DEFINE_FUNCTION(bool, terraria_item_manager_set_armor_effect,
                 terraria_item_handle_t *head, terraria_item_handle_t *body,
                 terraria_item_handle_t *legs, terraria_equip_effect_fn effect);
+DEFINE_FUNCTION(bool, terraria_item_manager_set_armor_effect_with_tooltip,
+                terraria_item_handle_t *head, terraria_item_handle_t *body,
+                terraria_item_handle_t *legs, terraria_equip_effect_fn effect,
+                const char *description);
 
 DEFINE_FUNCTION(bool, terraria_item_manager_accessory_texture_ready,
                 const char *slot, int index)

@@ -913,10 +913,21 @@ static int l_item_armor_effect(lua_State *L) {
         return luaL_error(L, "套装需要三件不同的物品");
     if (head->armor_effect_ref != LUA_NOREF)
         return luaL_error(L, "每件头盔只能注册一组套装效果");
-    if (!terraria_item_manager_set_armor_effect ||
-        !terraria_item_manager_set_armor_effect(&head->item, &body->item, &legs->item,
-                                                lua_armor_effect))
+    if (!lua_isnoneornil(L, 5)) {
+        size_t length;
+        luaL_checktype(L, 5, LUA_TSTRING);
+        const char *description = lua_tolstring(L, 5, &length);
+        if (!length || std::strlen(description) != length)
+            return luaL_argerror(L, 5, "套装描述须为非空字符串且不能包含 NUL");
+        if (!terraria_item_manager_set_armor_effect_with_tooltip ||
+            !terraria_item_manager_set_armor_effect_with_tooltip(
+                &head->item, &body->item, &legs->item, lua_armor_effect, description))
+            return luaL_error(L, "内核未启用套装提示");
+    } else if (!terraria_item_manager_set_armor_effect ||
+               !terraria_item_manager_set_armor_effect(&head->item, &body->item, &legs->item,
+                                                       lua_armor_effect)) {
         return luaL_error(L, "内核未启用套装效果");
+    }
     lua_pushvalue(L, 4);
     head->armor_effect_ref = luaL_ref(L, LUA_REGISTRYINDEX);
     lua_pushboolean(L, true);

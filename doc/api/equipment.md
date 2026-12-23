@@ -63,7 +63,7 @@ end
 | 接口 | 何时调用 |
 |---|---|
 | `mod.item.equip_effect(name, callback)` | 指定物品参与功能装备更新时，调用 `callback(player, item)` |
-| `mod.item.armor_effect(head, body, legs, callback)` | 三件指定物品都穿在功能护甲栏时，调用 `callback(player, head_item)`；同一头盔只能绑定一组 |
+| `mod.item.armor_effect(head, body, legs, callback[, description])` | 三件指定物品都穿在功能护甲栏时，调用 `callback(player, head_item)`；同一头盔只能绑定一组 |
 
 下面两行可放在 `load()` 的物品注册之后。示例假定已注册 `copper_charm` 和三件铜护甲：
 
@@ -80,9 +80,11 @@ local function add_defense(amount)
 end
 
 mod.item.equip_effect("copper_charm", add_defense(5))
-mod.item.armor_effect("copper_helmet", "copper_chest", "copper_legs", add_defense(7))
+mod.item.armor_effect("copper_helmet", "copper_chest", "copper_legs", add_defense(7), "防御力 +7")
 ```
 
-回调在装备更新时每帧执行，不是「穿上时只执行一次」。只修改像 `statDefense` 这样由原版每帧重置的属性；不会自动撤销回调自行添加的 Buff、持久字段或生成的对象。时装栏不触发这些效果。当前套装回调**不会添加原版套装提示**。
+回调在装备更新时每帧执行，不是「穿上时只执行一次」。只修改像 `statDefense` 这样由原版每帧重置的属性；不会自动撤销回调自行添加的 Buff、持久字段或生成的对象。时装栏不触发这些效果。
+
+`description` 是可选的非空 UTF-8 套装说明。填写后，三件物品的原版提示都会出现「套装奖励」；查看功能栏里的护甲时还会显示件数，穿齐后变绿。查看背包或时装栏中的部件只显示说明，不显示当前件数。件数与回调共用功能护甲判定，包括原版配装共享的功能护甲。标题随游戏语言变化，说明按传入文本显示。省略说明或传 `nil` 时仍使用旧的回调接口，不显示套装提示。
 
 如果物品能注册但穿戴没外观，先检查 `equip.texture`、槽名和贴图布局，再查 LuaLoader 与内核日志。使用这些 API 需要支持相应装备接口的 TEFKernel 和 LuaLoader。
