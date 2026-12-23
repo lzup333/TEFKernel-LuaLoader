@@ -1,7 +1,9 @@
 # LuaLoader API
 
-每个 Mod 有独立的 Lua 环境。全局变量 `mod` 提供加载器功能。当前只支持 schema 3，
+每个 Mod 有独立的 Lua 环境。全局变量 `mod` 提供加载器功能。
 入口和生命周期函数直接写在 `main.lua` 顶层。
+
+当前 LuaLoader 使用 Lua 5.5。
 
 ## 开始
 
