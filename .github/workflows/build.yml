@@ -87,16 +87,14 @@ jobs:
       - name: Install mingw-w64
         run: |
           sudo apt-get update
-          sudo apt-get install -y mingw-w64 gcc-multilib g++-multilib clang zip unzip
+          sudo apt-get install -y mingw-w64 clang zip unzip
 
       - name: Select MinGW POSIX compilers
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/lualoader-compilers"
-          for arch in x86_64 i686; do
-            for compiler in gcc g++; do
-              ln -sf "$(command -v ${arch}-w64-mingw32-${compiler}-posix)" "$RUNNER_TEMP/lualoader-compilers/${arch}-w64-mingw32-${compiler}"
-            done
+          for compiler in gcc g++; do
+            ln -sf "$(command -v x86_64-w64-mingw32-${compiler}-posix)" "$RUNNER_TEMP/lualoader-compilers/x86_64-w64-mingw32-${compiler}"
           done
           echo "$RUNNER_TEMP/lualoader-compilers" >> "$GITHUB_PATH"
 

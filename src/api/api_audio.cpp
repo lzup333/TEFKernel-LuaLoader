@@ -15,10 +15,8 @@
 
 #include "api_internal.hpp"
 
-#include <iterator>
 #include <new>
 #include <filesystem>
-#include <fstream>
 #include <vector>
 
 namespace lualoader::lua_api {
@@ -68,19 +66,6 @@ std::string resolve_audio_path(const lua_mod_handle_t *handle, const std::string
 
 } // namespace
 
-patch_handle_t resolve_vanilla_sound(const char *name) {
-    if (!name || !*name) return PATCH_NULL;
-    patch_handle_t sound_cls = patchlib_type_get_type("Terraria.ID", "SoundID");
-    if (!patchlib_is_valid(sound_cls)) return PATCH_NULL;
-    patch_handle_t field = patchlib_type_get_field(sound_cls, name);
-    patch_handle_t style = PATCH_NULL;
-    if (patchlib_is_valid(field))
-        patchlib_field_get_value(field, PATCH_NULL, &style);
-    patchlib_free(field);
-    patchlib_free(sound_cls);
-    return style;
-}
-
 // 内核拥有已解码的素材。手动播放对象和内容绑定共用这个释放入口。
 struct BoundSound {
     terraria_audio_t *audio;
@@ -88,6 +73,10 @@ struct BoundSound {
     explicit BoundSound(terraria_audio_t *source) : audio(source) {}
     ~BoundSound() { terraria_audio_manager_free_decoded(audio); }
 };
+
+terraria_audio_t *bound_sound_source(const BoundSoundPtr &sound) {
+    return sound ? sound->audio : nullptr;
+}
 
 bool is_sound_file(const std::string &name) {
     const std::filesystem::path path(name);
@@ -102,15 +91,7 @@ static BoundSoundPtr load_sound(lua_State *L, const char *name, bool looping, fl
     }
 
     const auto path = resolve_audio_path(get_handle(L), name);
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-        *error = "无法打开音频文件";
-        return {};
-    }
-
-    const std::vector<char> bytes((std::istreambuf_iterator<char>(file)),
-                                  std::istreambuf_iterator<char>());
-    auto *audio = terraria_audio_manager_decode(bytes.data(), bytes.size(), looping, volume);
+    auto *audio = terraria_audio_manager_load_file(path.c_str(), looping, volume);
     if (!audio) {
         *error = "无法解码音频文件（支持 WAV、MP3 和 FLAC）";
         return {};
@@ -132,33 +113,6 @@ BoundSoundPtr load_bound_sound(lua_State *L, const char *name) {
     return sound;
 }
 
-patch_handle_t resolve_bound_sound_field(patch_handle_t entity_type) {
-    return patchlib_is_valid(entity_type)
-               ? patchlib_type_get_field(entity_type, "position") : PATCH_NULL;
-}
-
-void play_bound_sound(const BoundSoundPtr &sound, float x, float y) {
-    if (!sound || !terraria_audio_manager_play_at)
-        return;
-
-    static const auto main_type = patchlib_type_get_type("Terraria", "Main");
-    static const auto dedicated = patchlib_is_valid(main_type)
-                                      ? patchlib_type_get_field(main_type, "dedServ") : PATCH_NULL;
-    bool server = false;
-    if (patchlib_is_valid(dedicated))
-        patchlib_field_get_value(dedicated, PATCH_NULL, &server);
-    if (!server)
-        terraria_audio_manager_play_at(sound->audio, 1.0f, 1.0f, x, y);
-}
-
-void play_entity_sound(const BoundSoundPtr &sound, patch_handle_t entity, patch_handle_t position) {
-    if (!sound || !patchlib_is_valid(entity) || !patchlib_is_valid(position))
-        return;
-
-    float xy[2]{};
-    patchlib_field_get_value(position, entity, xy);
-    play_bound_sound(sound, xy[0], xy[1]);
-}
 
 int l_audio_load(lua_State *L) {
     const char *rel = luaL_checkstring(L, 1);
@@ -262,25 +216,7 @@ int l_audio_play_vanilla(lua_State *L) {
     const float pitch = lua_isnumber(L, 4) ? (float) lua_tonumber(L, 4) : 0.0f;
     const float volume = lua_isnumber(L, 5) ? (float) lua_tonumber(L, 5) : 1.0f;
 
-    patch_handle_t style = resolve_vanilla_sound(name);
-    if (!patchlib_is_valid(style)) {
-        lua_pushnil(L);
-        lua_pushfstring(L, "找不到 SoundID.%s", name);
-        return 2;
-    }
-    patch_handle_t engine = patchlib_type_get_type("Terraria.Audio", "SoundEngine");
-    patch_handle_t method = patchlib_is_valid(engine)
-            ? patchlib_type_get_method_by_param_count(engine, "PlaySound", 5)
-            : PATCH_NULL;
-    bool ok = false;
-    if (patchlib_is_valid(method)) {
-        void *args[5] = {&style, (void *) &x, (void *) &y,
-                         (void *) &pitch, (void *) &volume};
-        ok = patchlib_method_invoke_args(method, PATCH_NULL, PATCH_NULL, args);
-    }
-    patchlib_free(method);
-    patchlib_free(engine);
-    patchlib_free(style);
+    const bool ok = terraria_audio_manager_play_vanilla(name, x, y, pitch, volume);
     if (!ok) {
         lua_pushnil(L);
         lua_pushstring(L, "SoundEngine.PlaySound 调用失败");

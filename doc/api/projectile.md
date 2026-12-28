@@ -27,13 +27,22 @@ end
 
 | 字段 | 参数 |
 |---|---|
+| `on_spawn(projectile)` | 生成参数初始化后调用；PC 接收网络生成的弹幕时也会触发 |
+| `pre_ai(projectile)` | AI 前调用，返回 `false` 跳过本次原版和自定义 AI |
 | `ai(projectile)` | 每帧 AI |
+| `post_ai(projectile)` | AI 后调用，即使前置跳过 AI 也会执行 |
+| `pre_draw(projectile)` | 绘制前调用，返回 `false` 跳过原版绘制 |
+| `post_draw(projectile)` | 绘制后调用，即使前置跳过绘制也会执行 |
+| `colliding(projectile, x, y, width, height, target_x, target_y, target_width, target_height)` | 自定义矩形碰撞，返回 `true` / `false` 覆盖判定，返回 `nil` 使用原版判定 |
 | `on_hit_npc(projectile, npc, damage, direction, critical)` | 命中 NPC |
 | `on_hit_player(projectile, player, damage, direction, pvp, critical)` | 命中玩家 |
 | `on_tile_collide(projectile, old_vx, old_vy)` | 撞到图格 |
 | `on_kill(projectile)` | 弹幕销毁 |
 
 属性直接写入原版 `Terraria.Projectile` 字段。`texture` 使用 PNG；`frames` 设置竖排动画帧数。
+前后置回调在单机和联机各端随弹幕 AI 执行。它们需要支持该接口的 TEFKernel。
+`on_spawn` 在本地原版发送生成同步前调用，但早于原版的生成修改器。回调没有生成来源参数。PE 网络接收时的触发情况尚需实机验证。只在弹幕所属端修改需要同步的 AI 状态。
+`pre_draw` 与 `post_draw` 包围原版 `DrawProjDirect`，返回 `false` 会跳过该方法里的所有原版附加绘制。绘制回调只在客户端触发。
 物品的 `shoot` 可引用弹幕名。
 
 `kill_sound` 可填 [音频文件名](audio.md#自动播放)，弹幕销毁时播放。

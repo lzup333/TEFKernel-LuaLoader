@@ -31,12 +31,46 @@
 #ifndef TEFKERNEL_RECIPE_MANAGER_H
 #define TEFKERNEL_RECIPE_MANAGER_H
 
-#include "../tef_api.h"
-#include "../patchlib/type.h"
+#include "../../tef_api.h"
+#include "../../patchlib/type.h"
+#include "../core/content_api.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+typedef bool (*terraria_recipe_condition_t)(patch_handle_t player, void *user);
+
+/* name 非空时使用完整内容名，否则使用原版 ID。 */
+typedef struct terraria_recipe_ref_t {
+    int id;
+    const char *name;
+} terraria_recipe_ref_t;
+
+typedef struct terraria_recipe_ingredient_t {
+    terraria_recipe_ref_t item;
+    int count;
+    const char *group; /* 可选材料组名，填写后忽略 item。 */
+} terraria_recipe_ingredient_t;
+
+/* 自定义组在配方回调中注册，按完整名称查询。注销不改变游戏已分配的组 ID。 */
+DEFINE_FUNCTION(bool, terraria_recipe_register_named_group, const char *name,
+                const char *label_key, const terraria_recipe_ref_t *items, size_t count)
+DEFINE_FUNCTION(bool, terraria_recipe_unregister_named_group, const char *name)
+DEFINE_FUNCTION(void, terraria_recipe_apply_named_groups, void)
+
+typedef struct terraria_recipe_config_t {
+    terraria_recipe_ref_t result;
+    int result_count;
+    terraria_recipe_ref_t station;
+    const terraria_recipe_ingredient_t *materials;
+    size_t material_count;
+    unsigned int environment;
+} terraria_recipe_config_t;
+
+/* 在配方注册回调中调用；名称在此时解析。失败不会提交配方。 */
+DEFINE_FUNCTION(bool, terraria_recipe_add_config, const terraria_recipe_config_t *config,
+                terraria_recipe_condition_t condition, void *user)
 
 
 // 完全自由的回调函数 - 让Mod开发者自己发挥
@@ -95,6 +129,24 @@ DEFINE_FUNCTION(void, terraria_recipe_set_material, const int* materials, int co
  *       等同于 currentRecipe.requiredTile = tile_id;
  */
 DEFINE_FUNCTION(void, terraria_recipe_set_station, int tile_id)
+
+/** 设置原版环境条件，低五位依次为水、蜂蜜、熔岩、雪地、墓地。 */
+DEFINE_FUNCTION(void, terraria_recipe_set_environment, unsigned int flags)
+
+/** 当前配方的额外条件。玩家句柄仅在回调期间有效。 */
+DEFINE_FUNCTION(bool, terraria_recipe_set_condition, terraria_recipe_condition_t callback, void *user)
+DEFINE_FUNCTION(void, terraria_recipe_remove_condition, void *user)
+
+/** 按原版组名查找，返回代表物品 ID，失败返回 -1。 */
+DEFINE_FUNCTION(int, terraria_recipe_resolve_vanilla_group, const char *name, int *group_id)
+
+/** 为当前配方设置原版材料组。在配方注册回调中调用。 */
+DEFINE_FUNCTION(void, terraria_recipe_set_groups, const int *groups, int count)
+
+/** 注册原版材料组对象，返回组 ID；失败返回 -1。每组只需注册一次。 */
+DEFINE_FUNCTION(int, terraria_recipe_register_group, const char *label_key,
+                const int *items, int count)
+
 
 /**
  * @brief 将当前配置的配方提交注册到游戏中

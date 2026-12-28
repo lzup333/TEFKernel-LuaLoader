@@ -37,6 +37,10 @@ DEFINE_FUNCTION(bool, terraria_content_find, terraria_content_kind_t kind,
 DEFINE_FUNCTION(bool, terraria_content_get, terraria_content_kind_t kind, int runtime_id,
                 terraria_content_info_t *out)
 
+/* 解析 loader_id:mod_id:name；未分配或不存在时返回 -1。 */
+DEFINE_FUNCTION(int, terraria_content_resolve, terraria_content_kind_t kind,
+                const char *reference)
+
 #ifdef __cplusplus
 }
 #endif

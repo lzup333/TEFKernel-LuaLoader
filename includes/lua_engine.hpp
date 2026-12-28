@@ -52,6 +52,9 @@ struct lua_mod_handle_t {
     lua_State *L{nullptr};   ///< 该 Mod 独立的 Lua 状态机
     lua_mod_info_t info;
     int reset_effects_ref{LUA_NOREF};
+    int hurt_ref{LUA_NOREF};
+    int death_ref{LUA_NOREF};
+    int respawn_ref{LUA_NOREF};
     int update_buffs_ref{LUA_NOREF};
     int update_equips_ref{LUA_NOREF};
     int item_check_ref{LUA_NOREF};
@@ -87,7 +90,8 @@ bool load(lua_mod_handle_t *handle, const std::string &config_path, const std::s
 bool call_init(lua_mod_handle_t *handle);
 void bind_player_fields(patch_handle_t player_type);
 void free_player_fields();
-void call_player_event(lua_mod_handle_t *handle, int ref, const char *event, patch_handle_t player);
+void call_player_event(lua_mod_handle_t *handle, int ref, const char *event, patch_handle_t player,
+                       bool has_damage = false, double damage = 0);
 
 /// 玩家存档完成后调用全局 on_save(mod)（若存在）
 void call_on_save(lua_mod_handle_t *handle);

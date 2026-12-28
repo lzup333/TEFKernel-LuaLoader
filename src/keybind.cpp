@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 
-#include "tefkernel/terraria/content/keybind_manager.h"
+#include "tefkernel/terraria/wrapper/keybind_manager.h"
 
 extern "C" {
 #include "lua.h"

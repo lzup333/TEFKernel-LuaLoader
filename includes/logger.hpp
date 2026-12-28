@@ -38,8 +38,8 @@ void write_global(spdlog::level::level_enum level, const std::string &message);
 #define LOG_ERROR(...) ::lualoader::logger::write_global(spdlog::level::err, fmt::format("[{}:{}:{}] {}", __FILE__, __LINE__, __FUNCTION__, fmt::format(__VA_ARGS__)))
 #define LOG_CRITICAL(...) ::lualoader::logger::write_global(spdlog::level::critical, fmt::format("[{}:{}:{}] {}", __FILE__, __LINE__, __FUNCTION__, fmt::format(__VA_ARGS__)))
 #else
-#define LOG_TRACE(...) ::lualoader::logger::write_global(spdlog::level::trace, fmt::format(__VA_ARGS__))
-#define LOG_DEBUG(...) ::lualoader::logger::write_global(spdlog::level::debug, fmt::format(__VA_ARGS__))
+#define LOG_TRACE(...) ((void)0)
+#define LOG_DEBUG(...) ((void)0)
 #define LOG_INFO(...) ::lualoader::logger::write_global(spdlog::level::info, fmt::format(__VA_ARGS__))
 #define LOG_WARN(...) ::lualoader::logger::write_global(spdlog::level::warn, fmt::format(__VA_ARGS__))
 #define LOG_ERROR(...) ::lualoader::logger::write_global(spdlog::level::err, fmt::format(__VA_ARGS__))

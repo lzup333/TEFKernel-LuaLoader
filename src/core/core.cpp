@@ -25,6 +25,14 @@
  *******************************************************************************/
 
 #include "core.hpp"
+#include "tefkernel/terraria/wrapper/content_defaults.h"
+#include "tefkernel/terraria/wrapper/recipe_manager.h"
+#include "tefkernel/terraria/wrapper/npc_manager.h"
+#include "tefkernel/terraria/wrapper/item_manager.h"
+#include "tefkernel/terraria/wrapper/projectile_manager.h"
+#include "tefkernel/terraria/wrapper/tile_manager.h"
+#include "tefkernel/terraria/wrapper/language_manager.h"
+#include "tefkernel/terraria/asset.h"
 #include "companion_save.hpp"
 #include "lua_api.hpp"
 #include "lua_state_lock.hpp"
@@ -40,6 +48,7 @@
 #include "tefkernel/terraria/netmanager.h"
 #include "tefkernel/patchlib/type.h"
 #include "tefkernel/terraria/main.h"
+#include "tefkernel/terraria/player_events.h"
 #include "lua_engine.hpp"
 #include "platform.hpp"
 #ifdef LUALOADER_GUI
@@ -328,6 +337,18 @@ PlayerEvent player_events[] = {
 };
 
 bool player_fields_bound = false;
+bool kernel_player_events[3]{};
+
+void kernel_player_event(terraria_player_event_t event, patch_handle_t player, double damage) {
+    const char *names[] = {"on_Hurt", "on_Death", "on_Respawn"};
+    for (const auto &entry : lualoader::core::lua_mod_handles) {
+        auto *handle = entry.second;
+        const int refs[] = {handle->hurt_ref, handle->death_ref, handle->respawn_ref};
+        if (handle->initialized && refs[event] != LUA_NOREF)
+            lualoader::lua_engine::call_player_event(handle, refs[event], names[event], player,
+                                                     event != TERRARIA_PLAYER_RESPAWN, damage);
+    }
+}
 
 template <size_t Index>
 void player_event_postfix(patch_handle_t player, void **, void *, const patch_method_signature_t *) {
@@ -344,6 +365,24 @@ void player_event_postfix(patch_handle_t player, void **, void *, const patch_me
 }
 
 bool install_player_events(const lualoader::lua_mod_handle_t *handle) {
+    const int refs[] = {handle->hurt_ref, handle->death_ref, handle->respawn_ref};
+    for (int i = 0; i < 3; ++i) {
+        if (refs[i] == LUA_NOREF || kernel_player_events[i]) continue;
+        if (!terraria_player_event_register || !terraria_player_event_unregister ||
+            !terraria_player_event_register(static_cast<terraria_player_event_t>(i), kernel_player_event)) {
+            LOG_ERROR("Cannot install player event {} for Lua mod {}", i, handle->mod_id);
+            return false;
+        }
+        kernel_player_events[i] = true;
+        if (!player_fields_bound) {
+            const auto player = patchlib_type_get_type("Terraria", "Player");
+            if (patchlib_is_valid(player)) {
+                lualoader::lua_engine::bind_player_fields(player);
+                player_fields_bound = true;
+                patchlib_free(player);
+            }
+        }
+    }
     const postfix_callback_t callbacks[] = {
         player_event_postfix<0>, player_event_postfix<1>,
         player_event_postfix<2>, player_event_postfix<3>,
@@ -457,6 +496,24 @@ static void on_mod_message(const char *mod_id, const char *channel, const uint8_
 /// 负责：日志、联机消息回调、原生按键（Android 触摸 / PC 键盘）、GUI 渲染钩子。
 /// 注意：服务端没有 GraphicsDevice/spriteBatch，必须跳过 GUI 安装。
 ml_result_t lualoader::core::init_ml(ml_entry_t *ml_entry) {
+    if (!terraria_content_write_default || !terraria_content_difficulty_tier ||
+        !terraria_content_set_default || !terraria_content_set_reference ||
+        !terraria_content_set_npc_difficulty_default || !terraria_content_bind_sound ||
+        !terraria_content_resolve || !terraria_recipe_add_config ||
+        !terraria_recipe_register_named_group || !terraria_recipe_unregister_named_group ||
+        !terraria_recipe_apply_named_groups || !terraria_npc_manager_set_named_shop ||
+        !terraria_npc_manager_set_loot || !terraria_asset_load_png || !terraria_texture2d_load_png ||
+        !terraria_npc_manager_configure_named_extra || !terraria_tile_manager_set_references ||
+        !terraria_item_manager_set_equipment || !terraria_projectile_manager_spawn ||
+        !terraria_item_manager_set_shimmer_target ||
+        !terraria_audio_manager_load_file || !terraria_audio_manager_play_vanilla ||
+        !terraria_content_bind_vanilla_sound ||
+        !terraria_content_set_object_default ||
+        !terraria_language_manager_set_text || !terraria_language_manager_remove_texts ||
+        !terraria_language_manager_npc_moods) {
+        LOG_ERROR("LuaLoader requires TEFKernel content defaults API");
+        return ML_ERROR;
+    }
     LOG_INFO("Initializing LuaLoader...");
     LOG_DEBUG("Platform: {}, Architecture: {}", LUALOADER_PLATFORM_NAME, LUALOADER_ARCH_NAME);
 
@@ -511,6 +568,11 @@ ml_result_t lualoader::core::cleanup_ml(ml_entry_t *ml_entry) {
 
     terraria_net_set_mod_message_handler(nullptr);
     uninstall_player_save_hook();
+    for (int i = 0; i < 3; ++i) {
+        if (kernel_player_events[i])
+            terraria_player_event_unregister(static_cast<terraria_player_event_t>(i), kernel_player_event);
+        kernel_player_events[i] = false;
+    }
     for (auto &event : player_events) {
         if (event.hook != PATCH_HOOK_INVALID_ID) {
             patchlib_uninstall_hook(event.hook);

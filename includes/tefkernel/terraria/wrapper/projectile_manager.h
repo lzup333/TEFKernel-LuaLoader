@@ -37,6 +37,7 @@
 #ifndef TEFFKERNEL_TERRARIA_PROJECTILE_MANAGER_H
 #define TEFFKERNEL_TERRARIA_PROJECTILE_MANAGER_H
 
+#include "../core/projectile_manager.h"
 #include "../../tef_api.h"
 #include "../../patchlib/type.h"
 #include "../../tefstd/vector.h"
@@ -47,6 +48,58 @@ extern "C" {
 #endif
 
 typedef struct terraria_projectile_handle_t terraria_projectile_handle_t;
+
+/* 读取或设置当前弹幕的速度。读取失败时输出保持原值。 */
+DEFINE_FUNCTION(bool, terraria_projectile_get_velocity, patch_handle_t projectile,
+                float *x, float *y)
+DEFINE_FUNCTION(bool, terraria_projectile_set_velocity, patch_handle_t projectile,
+                float x, float y)
+
+/* 每次 AI 更新增加 Y 速度，并限制最大下落速度。 */
+DEFINE_FUNCTION(void, terraria_projectile_apply_gravity, patch_handle_t projectile,
+                float gravity, float max_fall_speed)
+
+/* 位置为左上角世界坐标，角度使用弧度。 */
+DEFINE_FUNCTION(bool, terraria_projectile_get_position, patch_handle_t projectile,
+                float *x, float *y)
+DEFINE_FUNCTION(bool, terraria_projectile_set_position, patch_handle_t projectile,
+                float x, float y)
+DEFINE_FUNCTION(bool, terraria_projectile_set_rotation, patch_handle_t projectile,
+                float radians)
+DEFINE_FUNCTION(bool, terraria_projectile_face_velocity, patch_handle_t projectile,
+                float sprite_angle_offset)
+DEFINE_FUNCTION(bool, terraria_projectile_move_toward, patch_handle_t projectile,
+                float target_x, float target_y, float speed)
+
+/* 生成弹幕。owner=-1 使用本地玩家；客机只生成自己拥有的弹幕。失败返回 -1。 */
+DEFINE_FUNCTION(int, terraria_projectile_manager_spawn, patch_handle_t entity, int type,
+                float x, float y, float vx, float vy, int damage, float knockback,
+                int owner, float ai0, float ai1, float ai2)
+
+/* 前置返回 false 跳过原版及自定义 AI；后置始终执行。实例仅在回调期间有效。 */
+typedef bool (*terraria_projectile_pre_ai_fn)(terraria_projectile_handle_t *, patch_handle_t);
+typedef void (*terraria_projectile_post_ai_fn)(terraria_projectile_handle_t *, patch_handle_t);
+DEFINE_FUNCTION(bool, terraria_projectile_manager_set_ai_callbacks,
+                terraria_projectile_handle_t *projectile,
+                terraria_projectile_pre_ai_fn pre_ai,
+                terraria_projectile_post_ai_fn post_ai)
+
+/* 初始化生成参数后触发。句柄仅在回调期间有效。 */
+DEFINE_FUNCTION(bool, terraria_projectile_manager_set_spawn_callback,
+                terraria_projectile_handle_t *projectile,
+                void (*callback)(terraria_projectile_handle_t *, patch_handle_t))
+
+/* 绘制前返回 false 跳过 DrawProjDirect，绘制后回调始终执行。 */
+DEFINE_FUNCTION(bool, terraria_projectile_manager_set_draw_callbacks,
+                terraria_projectile_handle_t *projectile,
+                bool (*pre)(terraria_projectile_handle_t *, patch_handle_t),
+                void (*post)(terraria_projectile_handle_t *, patch_handle_t))
+
+/* 返回 -1 使用原版判定，0 表示未碰撞，1 表示碰撞。矩形为 x、y、宽、高。 */
+DEFINE_FUNCTION(bool, terraria_projectile_manager_set_collision_callback,
+                terraria_projectile_handle_t *projectile,
+                int (*callback)(terraria_projectile_handle_t *, patch_handle_t,
+                                const int *, const int *))
 
 typedef struct terraria_projectile_ops_t {
     /**
@@ -143,35 +196,32 @@ typedef struct terraria_projectile_handle_t {
  * @brief 注册弹幕
  * @warning 需在 Main.Initialize 之前调用（否则分配不到有效 runtime_id）
  */
-DEFINE_FUNCTION(bool, terraria_projectile_manager_register_projectile,
-                terraria_projectile_handle_t* projectile_handle)
+
 
 /**
  * @brief 通过运行时 ID 注销
  */
-DEFINE_FUNCTION(bool, terraria_projectile_manager_unregister_projectile_by_id, int runtime_id)
+
 
 /**
  * @brief 通过句柄指针注销弹幕（支持尚未分配 runtime_id 的弹幕）
  */
-DEFINE_FUNCTION(bool, terraria_projectile_manager_unregister_projectile,
-                terraria_projectile_handle_t* projectile_handle)
+
 
 /**
  * @brief 取自定义弹幕句柄（越界/未注册返回 NULL）
  */
-DEFINE_FUNCTION(terraria_projectile_handle_t*, terraria_projectile_manager_get_projectile, int runtime_id)
+
 
 /**
  * @brief 取全部自定义弹幕（tefstd_vector_t<terraria_projectile_handle_t*>）
  */
-DEFINE_FUNCTION(tefstd_vector_t*, terraria_projectile_manager_get_projectiles)
+
 
 /**
  * @brief 按 loader/mod/name 查找
  */
-DEFINE_FUNCTION(terraria_projectile_handle_t*, terraria_projectile_manager_find_projectile,
-                const char* loader, const char* mod, const char* name)
+
 
 /**
  * @brief 原版 ProjectileID.Count

@@ -9,7 +9,7 @@
 #   ./build.sh [平台...] [选项]
 #
 # 平台（默认全部 5 个）：
-#   linux-x64  linux-x86  win-x64  win-x86  android-arm64
+#   linux-x64   win-x64   android-arm64
 #   也可写 all
 #
 # 选项：
@@ -55,7 +55,7 @@ err()  { printf '%s\n' "${RED}$*${R}" >&2; }
 run()  { if [ "$DRY" = 1 ]; then printf '%s\n' "${D}+ $*${R}"; else "$@"; fi; }
 
 # ---------- 参数 ----------
-ALL_PLATFORMS="linux-x64 linux-x86 win-x64 win-x86 android-arm64"
+ALL_PLATFORMS="linux-x64 win-x64 android-arm64"
 PLATFORMS=()
 BT=Release
 CLEAN=0; JOBS="$(nproc 2>/dev/null || echo 4)"
@@ -81,7 +81,7 @@ while [ $# -gt 0 ]; do
     -n|--dry-run) DRY=1; shift ;;
     -h|--help)    usage; exit 0 ;;
     all)          PLATFORMS+=($ALL_PLATFORMS); shift ;;
-    linux-x64|linux-x86|win-x64|win-x86|android-arm64)
+    linux-x64|win-x64|android-arm64)
                   PLATFORMS+=("$1"); shift ;;
     -*)           err "未知参数: $1"; usage; exit 2 ;;
     *)            err "未知平台: $1"; usage; exit 2 ;;
@@ -93,18 +93,14 @@ done
 builddir_of() {
   case "$1" in
     linux-x64)     echo build/rel-linux-x64 ;;
-    linux-x86)     echo build/rel-linux-x86 ;;
     win-x64)       echo build/rel-win-x64 ;;
-    win-x86)       echo build/rel-win-x86 ;;
     android-arm64) echo build/rel-android-arm64 ;;
   esac
 }
 artifact_of() {
   case "$1" in
     linux-x64)     echo libloader.linux.x64.so ;;
-    linux-x86)     echo libloader.linux.x86.so ;;
     win-x64)       echo libloader.windows.x64.dll ;;
-    win-x86)       echo libloader.windows.x86.dll ;;
     android-arm64) echo libloader.android.arm64.so ;;
   esac
 }
@@ -133,18 +129,10 @@ build_platform() {
     linux-x64)
       cmake_configure "$p" "$dir" -DANDROID_MODE=OFF \
         -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ ;;
-    linux-x86)
-      cmake_configure "$p" "$dir" -DANDROID_MODE=OFF \
-        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-        -DCMAKE_TOOLCHAIN_FILE="$ROOT/toolchains/linux-x86.cmake" ;;
     win-x64)
       cmake_configure "$p" "$dir" -DCMAKE_SYSTEM_NAME=Windows -DANDROID_MODE=OFF \
         -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc \
         -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ -DTARGET=X86_WIN64 ;;
-    win-x86)
-      cmake_configure "$p" "$dir" -DCMAKE_SYSTEM_NAME=Windows -DANDROID_MODE=OFF \
-        -DCMAKE_C_COMPILER=i686-w64-mingw32-gcc \
-        -DCMAKE_CXX_COMPILER=i686-w64-mingw32-g++ -DTARGET=X86_WIN32 ;;
     android-arm64)
       ndk="$(find_ndk)"
       if [ -z "$ndk" ]; then

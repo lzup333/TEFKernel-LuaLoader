@@ -238,6 +238,9 @@ bool load(lua_mod_handle_t *handle, const std::string &config_path, const std::s
     const bool valid =
         (uses_standard_load || ref_lifecycle_field(L, globals, "load", handle->init_ref, err)) &&
         ref_lifecycle_field(L, globals, "on_ResetEffects", handle->reset_effects_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_Hurt", handle->hurt_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_Death", handle->death_ref, err) &&
+        ref_lifecycle_field(L, globals, "on_Respawn", handle->respawn_ref, err) &&
         ref_lifecycle_field(L, globals, "on_UpdateBuffs", handle->update_buffs_ref, err) &&
         ref_lifecycle_field(L, globals, "on_UpdateEquips", handle->update_equips_ref, err) &&
         ref_lifecycle_field(L, globals, "on_ItemCheck", handle->item_check_ref, err) &&
@@ -376,7 +379,8 @@ void free_player_fields() {
     }
 }
 
-void call_player_event(lua_mod_handle_t *handle, int ref, const char *event, patch_handle_t player) {
+void call_player_event(lua_mod_handle_t *handle, int ref, const char *event, patch_handle_t player,
+                       bool has_damage, double damage) {
     lua_State *L = handle->L;
     if (!L)
         return;
@@ -400,7 +404,8 @@ void call_player_event(lua_mod_handle_t *handle, int ref, const char *event, pat
     lua_pushcfunction(L, traceback);
     lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
     lua_pushvalue(L, base + 1);
-    const int result = lua_pcall(L, 1, 0, base + 2);
+    if (has_damage) lua_pushnumber(L, damage);
+    const int result = lua_pcall(L, has_damage ? 2 : 1, 0, base + 2);
     view->player = nullptr;
     if (result != LUA_OK)
         LOG_ERROR("[lua] {} failed for {}: {}", event, handle->mod_id, lua_tostring(L, -1));
@@ -476,6 +481,7 @@ void close(lua_mod_handle_t *handle) {
     lua_api::uninstall_all_hooks(handle);
     // 2) 注销各类注册回调，避免 C++ 侧继续调用已销毁的 Lua 函数。
     lua_api::unregister_items(handle);
+    lua_api::unregister_prefixes(handle);
     lua_api::unregister_buffs(handle);
     lua_api::unregister_projectiles(handle);
     lua_api::unregister_npcs(handle);
@@ -497,6 +503,7 @@ void close(lua_mod_handle_t *handle) {
     // 4) 清掉注册表引用/网络回调，避免悬垂。
     handle->initialized = false;
     handle->reset_effects_ref = LUA_NOREF;
+    handle->hurt_ref = handle->death_ref = handle->respawn_ref = LUA_NOREF;
     handle->update_buffs_ref = LUA_NOREF;
     handle->update_equips_ref = LUA_NOREF;
     handle->item_check_ref = LUA_NOREF;

@@ -25,6 +25,12 @@ struct LuaProjectileEntry {
     std::string name;
     std::vector<LuaItemFieldValue> defaults;
     int ai_ref;
+    int pre_ai_ref = LUA_NOREF;
+    int post_ai_ref = LUA_NOREF;
+    int spawn_ref = LUA_NOREF;
+    int pre_draw_ref = LUA_NOREF;
+    int post_draw_ref = LUA_NOREF;
+    int collision_ref = LUA_NOREF;
     int on_kill_ref;
     BoundSoundPtr kill_sound;
     int hit_npc_ref;
@@ -45,14 +51,6 @@ static LuaProjectileEntry *projectile_from_handle(terraria_projectile_handle_t *
 }
 
 /// Projectile.SetDefaults 回调：写入默认字段并调用可选的 Lua defaults(p)。
-static void lua_projectile_set_defaults(terraria_projectile_handle_t *current, const patch_handle_t inst) {
-    LuaProjectileEntry *e = projectile_from_handle(current);
-    if (!e || !inst)
-        return;
-    for (const auto &d : e->defaults)
-        if (patchlib_is_valid(d.field))
-            item_field_write(d.field, inst, d.type, &d.value);
-}
 
 /// Projectile.AI 回调：每帧调用 Lua 的 mod.projectile.ai(p)。
 static void lua_projectile_ai(terraria_projectile_handle_t *current, const patch_handle_t inst) {
@@ -66,16 +64,93 @@ static void lua_projectile_ai(terraria_projectile_handle_t *current, const patch
     pcall_log(L, 1, 0, "mod.projectile.ai");
 }
 
+static bool lua_projectile_pre_ai(terraria_projectile_handle_t *current, patch_handle_t inst) {
+    LuaProjectileEntry *entry = projectile_from_handle(current);
+    if (!call_ctx_alive(entry->L, entry->owner))
+        return true;
+    lua_State *L = entry->L;
+    lualoader::StateLock lock(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, entry->pre_ai_ref);
+    push_handle(L, inst);
+    if (pcall_log(L, 1, 1, "mod.projectile.pre_ai") != LUA_OK)
+        return true;
+    const bool run = !lua_isboolean(L, -1) || lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    return run;
+}
+
+static void lua_projectile_post_ai(terraria_projectile_handle_t *current, patch_handle_t inst) {
+    LuaProjectileEntry *entry = projectile_from_handle(current);
+    if (!call_ctx_alive(entry->L, entry->owner))
+        return;
+    lua_State *L = entry->L;
+    lualoader::StateLock lock(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, entry->post_ai_ref);
+    push_handle(L, inst);
+    pcall_log(L, 1, 0, "mod.projectile.post_ai");
+}
+
+static void lua_projectile_on_spawn(terraria_projectile_handle_t *current, patch_handle_t inst) {
+    LuaProjectileEntry *entry = projectile_from_handle(current);
+    if (!call_ctx_alive(entry->L, entry->owner))
+        return;
+    lua_State *L = entry->L;
+    lualoader::StateLock lock(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, entry->spawn_ref);
+    push_handle(L, inst);
+    pcall_log(L, 1, 0, "mod.projectile.on_spawn");
+}
+
+static bool lua_projectile_pre_draw(terraria_projectile_handle_t *current, patch_handle_t inst) {
+    LuaProjectileEntry *entry = projectile_from_handle(current);
+    if (!call_ctx_alive(entry->L, entry->owner))
+        return true;
+    lua_State *L = entry->L;
+    lualoader::StateLock lock(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, entry->pre_draw_ref);
+    push_handle(L, inst);
+    if (pcall_log(L, 1, 1, "mod.projectile.pre_draw") != LUA_OK)
+        return true;
+    const bool draw = !lua_isboolean(L, -1) || lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    return draw;
+}
+
+static void lua_projectile_post_draw(terraria_projectile_handle_t *current, patch_handle_t inst) {
+    LuaProjectileEntry *entry = projectile_from_handle(current);
+    if (!call_ctx_alive(entry->L, entry->owner))
+        return;
+    lua_State *L = entry->L;
+    lualoader::StateLock lock(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, entry->post_draw_ref);
+    push_handle(L, inst);
+    pcall_log(L, 1, 0, "mod.projectile.post_draw");
+}
+
+static int lua_projectile_colliding(terraria_projectile_handle_t *current, patch_handle_t inst,
+                                   const int *projectile_rect, const int *target_rect) {
+    LuaProjectileEntry *entry = projectile_from_handle(current);
+    if (!call_ctx_alive(entry->L, entry->owner))
+        return -1;
+    lua_State *L = entry->L;
+    lualoader::StateLock lock(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, entry->collision_ref);
+    push_handle(L, inst);
+    /* 两个矩形依次传 x、y、宽、高，避免向 Lua 暴露短生命周期的结构体指针。 */
+    for (int i = 0; i < 4; ++i) lua_pushinteger(L, projectile_rect[i]);
+    for (int i = 0; i < 4; ++i) lua_pushinteger(L, target_rect[i]);
+    if (pcall_log(L, 9, 1, "mod.projectile.colliding") != LUA_OK)
+        return -1;
+    const int result = lua_isboolean(L, -1) ? static_cast<int>(lua_toboolean(L, -1)) : -1;
+    lua_pop(L, 1);
+    return result;
+}
+
 /// Projectile.Kill 回调：调用 Lua 的 on_kill(p)。
 static void lua_projectile_on_kill(terraria_projectile_handle_t *current, const patch_handle_t inst) {
     LuaProjectileEntry *e = projectile_from_handle(current);
     if (!e || !inst)
         return;
-    if (e->kill_sound) {
-        static const auto type = patchlib_type_get_type("Terraria", "Projectile");
-        static const auto position = resolve_bound_sound_field(type);
-        play_entity_sound(e->kill_sound, inst, position);
-    }
     if (e->on_kill_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
         return;
     lua_State *L = e->L;
@@ -139,43 +214,8 @@ static void lua_projectile_tile_collide(terraria_projectile_handle_t *current, c
 
 /// 懒加载并创建弹幕的 Texture2D；与物品不同，这里要再包一层 Asset<Texture2D>。
 static patch_handle_t lua_projectile_get_texture(terraria_projectile_handle_t *current) {
-    LuaProjectileEntry *e = projectile_from_handle(current);
-    if (!e)
-        return PATCH_NULL;
-    if (!e->tex_tried) {
-        e->tex_tried = true;
-        if (!e->texture_path.empty() && !image::decode_png_file(e->texture_path, e->tex_pixels, e->tex_w, e->tex_h))
-            LOG_WARN("[mod.projectile] 贴图解码失败: {}", e->texture_path);
-    }
-    if (e->tex_pixels.empty() || e->tex_w <= 0 || e->tex_h <= 0)
-        return PATCH_NULL;
-
-    const size_t w = static_cast<size_t>(e->tex_w), h = static_cast<size_t>(e->tex_h);
-    const size_t sz = w * h * 4;
-    auto *buf = static_cast<unsigned char *>(malloc(sz));
-    if (!buf)
-        return PATCH_NULL;
-#if defined(__ANDROID__)
-    // Android 纹理坐标系需 Y 轴翻转
-    for (size_t y = 0; y < h; ++y)
-        std::memcpy(buf + y * w * 4, e->tex_pixels.data() + (h - 1 - y) * w * 4, w * 4);
-#else
-    std::memcpy(buf, e->tex_pixels.data(), sz);
-#endif
-    premultiply_alpha(buf, sz);
-    const patch_handle_t tex = terraria_texture2d_create(e->tex_w, e->tex_h, TEXTURE_FORMAT_RGBA32, buf, sz);
-    free(buf);
-    if (!patchlib_is_valid(tex))
-        return PATCH_NULL;
-
-    // TextureAssets.Projectile[] 存的是 Asset<Texture2D>，必须包一层
-    const patch_handle_t tex_type = terraria_texture2d_get_class();
-    const patch_handle_t asset = terraria_asset_create(tex_type, tex);
-    if (patchlib_is_valid(tex_type))
-        patchlib_free(tex_type);
-    if (patchlib_is_valid(tex))
-        patchlib_free(tex);
-    return asset;
+    auto *e = projectile_from_handle(current);
+    return !e || e->texture_path.empty() ? PATCH_NULL : terraria_asset_load_png(e->texture_path.c_str());
 }
 
 /// mod.projectile.register{ ... } -> true | nil
@@ -228,13 +268,45 @@ static int l_projectile_register(lua_State *L) {
         e->projectile.frames = 0;
 
     static const char *const metadata[] = {
-        "name", "texture", "no_ai", "vanilla_ai", "frames", "ai",
+        "name", "texture", "no_ai", "vanilla_ai", "frames", "ai", "pre_ai", "post_ai", "on_spawn",
+        "pre_draw", "post_draw", "colliding",
         "on_kill", "kill", "kill_sound", "on_hit_npc", "hit_npc", "on_hit_player",
         "hit_player", "on_tile_collide", "tile_collide",
     };
     read_flat_content_fields(L, 1, "Projectile", "mod.projectile.register",
                              proj_name.c_str(), metadata,
                              sizeof(metadata) / sizeof(metadata[0]), e->defaults);
+
+    lua_getfield(L, 1, "pre_ai");
+    if (lua_isfunction(L, -1))
+        e->pre_ai_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+        lua_pop(L, 1);
+    lua_getfield(L, 1, "post_ai");
+    if (lua_isfunction(L, -1))
+        e->post_ai_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+        lua_pop(L, 1);
+    lua_getfield(L, 1, "on_spawn");
+    if (lua_isfunction(L, -1))
+        e->spawn_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+        lua_pop(L, 1);
+    lua_getfield(L, 1, "pre_draw");
+    if (lua_isfunction(L, -1))
+        e->pre_draw_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+        lua_pop(L, 1);
+    lua_getfield(L, 1, "post_draw");
+    if (lua_isfunction(L, -1))
+        e->post_draw_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+        lua_pop(L, 1);
+    lua_getfield(L, 1, "colliding");
+    if (lua_isfunction(L, -1))
+        e->collision_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+        lua_pop(L, 1);
 
     // ai：每帧回调（返回后内核跳过原版 AI）
     lua_getfield(L, 1, "ai");
@@ -284,9 +356,9 @@ static int l_projectile_register(lua_State *L) {
         lua_pop(L, 1);
 
     if (no_ai && e->ai_ref != LUA_NOREF)
-        LOG_WARN("[mod.projectile] {}: 同时给了 no_ai 和 ai，ai 不会生效", proj_name);
+        LOG_DEBUG("[mod.projectile] {}: 同时给了 no_ai 和 ai，ai 不会生效", proj_name);
     if (no_ai && vanilla_ai)
-        LOG_WARN("[mod.projectile] {}: no_ai 与 vanilla_ai 冲突，已按 no_ai 处理", proj_name);
+        LOG_DEBUG("[mod.projectile] {}: no_ai 与 vanilla_ai 冲突，已按 no_ai 处理", proj_name);
 
     // texture
     lua_getfield(L, 1, "texture");
@@ -307,7 +379,7 @@ static int l_projectile_register(lua_State *L) {
     e->projectile.ai_after_vanilla = vanilla_ai;
     e->projectile.projectile_ops.early_init = nullptr;
     e->projectile.projectile_ops.init_static = nullptr;
-    e->projectile.projectile_ops.set_defaults = lua_projectile_set_defaults;
+    e->projectile.projectile_ops.set_defaults = nullptr;
     e->projectile.projectile_ops.ai = (e->ai_ref != LUA_NOREF) ? lua_projectile_ai : nullptr;
     e->projectile.projectile_ops.get_texture = lua_projectile_get_texture;
     lua_getfield(L, 1, "kill_sound");
@@ -315,16 +387,58 @@ static int l_projectile_register(lua_State *L) {
         e->kill_sound = load_bound_sound(L, lua_tostring(L, -1));
     lua_pop(L, 1);
     e->projectile.projectile_ops.on_kill =
-        (e->kill_sound || e->on_kill_ref != LUA_NOREF) ? lua_projectile_on_kill : nullptr;
+        e->on_kill_ref != LUA_NOREF ? lua_projectile_on_kill : nullptr;
     e->projectile.projectile_ops.on_hit_npc = (e->hit_npc_ref != LUA_NOREF) ? lua_projectile_hit_npc : nullptr;
     e->projectile.projectile_ops.on_hit_player = (e->hit_player_ref != LUA_NOREF) ? lua_projectile_hit_player : nullptr;
     e->projectile.projectile_ops.on_tile_collide =
         (e->tile_collide_ref != LUA_NOREF) ? lua_projectile_tile_collide : nullptr;
 
-    if (!terraria_projectile_manager_register_projectile(&e->projectile)) {
+    const bool wants_ai_callbacks = e->pre_ai_ref != LUA_NOREF || e->post_ai_ref != LUA_NOREF;
+    const bool registered = terraria_projectile_manager_register_projectile(&e->projectile);
+    const bool defaults_ok = registered &&
+        register_content_defaults(TERRARIA_CONTENT_PROJECTILE, &e->projectile, e->defaults);
+    const bool sound_ok = !e->kill_sound || (registered && terraria_content_bind_sound &&
+        terraria_content_bind_sound(TERRARIA_CONTENT_PROJECTILE, &e->projectile,
+            TERRARIA_SOUND_DEATH, bound_sound_source(e->kill_sound)));
+    const bool callbacks_ok = !wants_ai_callbacks ||
+        (terraria_projectile_manager_set_ai_callbacks &&
+         terraria_projectile_manager_set_ai_callbacks(
+             &e->projectile,
+             e->pre_ai_ref != LUA_NOREF ? lua_projectile_pre_ai : nullptr,
+             e->post_ai_ref != LUA_NOREF ? lua_projectile_post_ai : nullptr));
+    const bool spawn_ok = e->spawn_ref == LUA_NOREF ||
+        (terraria_projectile_manager_set_spawn_callback &&
+         terraria_projectile_manager_set_spawn_callback(&e->projectile, lua_projectile_on_spawn));
+    const bool wants_draw = e->pre_draw_ref != LUA_NOREF || e->post_draw_ref != LUA_NOREF;
+    const bool draw_ok = !wants_draw ||
+        (terraria_projectile_manager_set_draw_callbacks &&
+         terraria_projectile_manager_set_draw_callbacks(
+             &e->projectile,
+             e->pre_draw_ref != LUA_NOREF ? lua_projectile_pre_draw : nullptr,
+             e->post_draw_ref != LUA_NOREF ? lua_projectile_post_draw : nullptr));
+    const bool collision_ok = e->collision_ref == LUA_NOREF ||
+        (terraria_projectile_manager_set_collision_callback &&
+         terraria_projectile_manager_set_collision_callback(&e->projectile, lua_projectile_colliding));
+    if (!registered || !defaults_ok || !sound_ok || !callbacks_ok || !spawn_ok || !draw_ok || !collision_ok) {
+        if (registered)
+            terraria_projectile_manager_unregister_projectile(&e->projectile);
+        else if (callbacks_ok && wants_ai_callbacks)
+            terraria_projectile_manager_set_ai_callbacks(&e->projectile, nullptr, nullptr);
+        if (!registered && spawn_ok && e->spawn_ref != LUA_NOREF)
+            terraria_projectile_manager_set_spawn_callback(&e->projectile, nullptr);
+        if (!registered && draw_ok && wants_draw)
+            terraria_projectile_manager_set_draw_callbacks(&e->projectile, nullptr, nullptr);
+        if (!registered && collision_ok && e->collision_ref != LUA_NOREF)
+            terraria_projectile_manager_set_collision_callback(&e->projectile, nullptr);
         LOG_ERROR("[mod.projectile] {}: 注册失败", proj_name);
         if (e->ai_ref != LUA_NOREF)
             luaL_unref(L, LUA_REGISTRYINDEX, e->ai_ref);
+        luaL_unref(L, LUA_REGISTRYINDEX, e->pre_ai_ref);
+        luaL_unref(L, LUA_REGISTRYINDEX, e->post_ai_ref);
+        luaL_unref(L, LUA_REGISTRYINDEX, e->spawn_ref);
+        luaL_unref(L, LUA_REGISTRYINDEX, e->pre_draw_ref);
+        luaL_unref(L, LUA_REGISTRYINDEX, e->post_draw_ref);
+        luaL_unref(L, LUA_REGISTRYINDEX, e->collision_ref);
         if (e->on_kill_ref != LUA_NOREF)
             luaL_unref(L, LUA_REGISTRYINDEX, e->on_kill_ref);
         if (e->hit_npc_ref != LUA_NOREF)
@@ -341,7 +455,6 @@ static int l_projectile_register(lua_State *L) {
 
     e->registered = true;
     g_lua_projectiles.push_back(e);
-    LOG_INFO("[mod.projectile] 已注册 {}", proj_name);
     lua_pushboolean(L, true);
     return 1;
 }
@@ -396,54 +509,9 @@ static int l_projectile_spawn(lua_State *L) {
     float ai1 = number(11);
     float ai2 = number(12);
 
-    // PC 的 myPlayer 为静态字段，Android 为静态属性。
-    static const auto main_type = patchlib_type_get_type("Terraria", "Main");
-    static const auto mode_field = patchlib_type_get_field(main_type, "netMode");
-    static const auto player_field = patchlib_type_get_field(main_type, "myPlayer");
-    static const auto player_getter = patchlib_type_get_method_by_param_count(main_type, "get_myPlayer", 0);
-    int mode = -1;
-    int local_player = -1;
-    if (patchlib_is_valid(mode_field))
-        patchlib_field_get_value(mode_field, PATCH_NULL, &mode);
-    if (patchlib_is_valid(player_field))
-        patchlib_field_get_value(player_field, PATCH_NULL, &local_player);
-    else if (patchlib_is_valid(player_getter))
-        patchlib_method_invoke_args(player_getter, PATCH_NULL, &local_player, nullptr);
-
-    // 省略 owner 表示由单机或服务端生成；指定 owner 则只由该玩家所在端生成。
-    int owner = requested_owner == -1 ? local_player : static_cast<int>(requested_owner);
-    if (mode < 0 || mode > 2 || local_player < 0 || local_player > 255 ||
-        owner != local_player || (requested_owner == -1 && mode == 1)) {
-        lua_pushnil(L);
-        return 1;
-    }
-
-    static const auto projectile_type = patchlib_type_get_type("Terraria", "Projectile");
-    static const auto spawn = patchlib_type_get_method_by_param_count(projectile_type, "NewProjectile", 13);
-    static const auto source_type = patchlib_type_get_type("Terraria.DataStructures", "EntitySource_Parent");
-    static const auto constructor = patchlib_type_get_method_by_param_count(source_type, ".ctor", 1);
-    if (!patchlib_is_valid(spawn) || !patchlib_is_valid(constructor)) {
-        lua_pushnil(L);
-        return 1;
-    }
-
-    patch_handle_t entity = source_entity;
-    patch_handle_t source = PATCH_NULL;
-    void *source_args[] = {&entity};
-    if (!patchlib_constructor_invoke(constructor, &source, source_args) || !patchlib_is_valid(source)) {
-        patchlib_free(source);
-        lua_pushnil(L);
-        return 1;
-    }
-
-    patch_handle_t modifier = PATCH_NULL;
-    void *args[] = {&source, &x, &y, &vx, &vy, &type, &damage, &knockback,
-                    &owner, &ai0, &ai1, &ai2, &modifier};
-    int result = -1;
-    const bool ok = patchlib_method_invoke_args(spawn, PATCH_NULL, &result, args);
-    patchlib_free(source);
-
-    if (ok && result >= 0 && result < 1000)
+    const int result = terraria_projectile_manager_spawn(source_entity, type, x, y, vx, vy,
+            damage, knockback, static_cast<int>(requested_owner), ai0, ai1, ai2);
+    if (result >= 0)
         lua_pushinteger(L, result);
     else
         lua_pushnil(L);
@@ -469,6 +537,12 @@ void unregister_projectiles(lua_mod_handle_t *handle) {
         if (handle->L) {
             if (e->ai_ref != LUA_NOREF)
                 luaL_unref(handle->L, LUA_REGISTRYINDEX, e->ai_ref);
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->pre_ai_ref);
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->post_ai_ref);
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->spawn_ref);
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->pre_draw_ref);
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->post_draw_ref);
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->collision_ref);
             if (e->on_kill_ref != LUA_NOREF)
                 luaL_unref(handle->L, LUA_REGISTRYINDEX, e->on_kill_ref);
             if (e->hit_npc_ref != LUA_NOREF)

@@ -51,6 +51,7 @@
 #ifndef TEFFKERNEL_TERRARIA_BUFF_MANAGER_H
 #define TEFFKERNEL_TERRARIA_BUFF_MANAGER_H
 
+#include "../core/buff_manager.h"
 #include "../../tef_api.h"
 #include "../../patchlib/type.h"
 #include "../../tefstd/vector.h"
@@ -136,34 +137,32 @@ typedef struct terraria_buff_handle_t {
  * @brief 注册 Buff
  * @warning 需在 Main.Initialize 之前调用（否则分配不到有效 runtime_id）
  */
-DEFINE_FUNCTION(bool, terraria_buff_manager_register_buff,
-                terraria_buff_handle_t* buff_handle)
+
 
 /**
  * @brief 通过运行时 ID 注销
  */
-DEFINE_FUNCTION(bool, terraria_buff_manager_unregister_buff_by_id, int runtime_id)
+
 
 /**
  * @brief 通过句柄指针注销（支持尚未分配 runtime_id 的 Buff）
  */
-DEFINE_FUNCTION(bool, terraria_buff_manager_unregister_buff, terraria_buff_handle_t* buff_handle)
+
 
 /**
  * @brief 取自定义 Buff 句柄（越界/未注册返回 NULL）
  */
-DEFINE_FUNCTION(terraria_buff_handle_t*, terraria_buff_manager_get_buff, int runtime_id)
+
 
 /**
  * @brief 取全部自定义 Buff（tefstd_vector_t<terraria_buff_handle_t*>）
  */
-DEFINE_FUNCTION(tefstd_vector_t*, terraria_buff_manager_get_buffs)
+
 
 /**
  * @brief 按 loader/mod/name 查找
  */
-DEFINE_FUNCTION(terraria_buff_handle_t*, terraria_buff_manager_find_buff,
-                const char* loader, const char* mod, const char* name)
+
 
 /**
  * @brief 原版 BuffID.Count（自定义 runtime_id 从这里开始）
@@ -232,6 +231,26 @@ DEFINE_FUNCTION(int, terraria_buff_manager_time, terraria_buff_handle_t* buff_ha
  */
 DEFINE_FUNCTION(void, terraria_buff_manager_remove, terraria_buff_handle_t* buff_handle,
                 patch_handle_t player)
+
+/** NPC 身上的 Buff 更新回调；npc 只在回调期间有效。 */
+typedef void (*terraria_buff_npc_update_t)(terraria_buff_handle_t *buff,
+                                           patch_handle_t npc, int buff_index);
+
+/** 给已注册的 Buff 设置 NPC 更新回调，callback 为 NULL 时移除。 */
+/** 设置玩家重复施加时累加的时长上限，单位为帧。 */
+DEFINE_FUNCTION(bool, terraria_buff_manager_set_reapply_cap,
+                terraria_buff_handle_t *buff, int cap)
+/* 设置 NPC 身上重复施加时的累加上限。 */
+DEFINE_FUNCTION(bool, terraria_buff_manager_set_npc_reapply_cap,
+                terraria_buff_handle_t *buff, int cap)
+
+DEFINE_FUNCTION(bool, terraria_buff_manager_set_npc_update,
+                terraria_buff_handle_t *buff, terraria_buff_npc_update_t callback)
+
+/** 使用原版流程操作 NPC Buff。客机移除必须由服务端执行。 */
+DEFINE_FUNCTION(int, terraria_buff_manager_add_npc, int buff_id, patch_handle_t npc, int time)
+DEFINE_FUNCTION(int, terraria_buff_manager_npc_time, int buff_id, patch_handle_t npc)
+DEFINE_FUNCTION(bool, terraria_buff_manager_remove_npc, int buff_id, patch_handle_t npc)
 
 #ifdef __cplusplus
 }

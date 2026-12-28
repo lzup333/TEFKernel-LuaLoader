@@ -26,12 +26,35 @@ end
 
 属性直接写入原版 `Terraria.NPC` 字段。`texture`、`boss_head` 和城镇头像都使用 PNG。
 自定义 AI 写在 `ai(npc)`；默认会跳过原版 AI，`vanilla_ai = true` 可在自定义 AI 前运行原版 AI。
+`vanilla_scaling = true` 会在自定义默认属性写入后应用原版难度缩放。适用条件和倍率由原版决定。
+
+要直接指定不同难度的数值，在 NPC 注册表里填写：
+
+```lua
+difficulty_stats = {
+    journey = { lifeMax = 500 },
+    classic = { lifeMax = 1000 },
+    expert = { lifeMax = 1800, damage = 40 },
+    master = { lifeMax = 2600, damage = 55 },
+    legendary = { lifeMax = 3400, damage = 65 },
+},
+```
+
+支持 `lifeMax`、`damage`、`defense`、`knockBackResist` 和 `value`。填写的字段是最终值，会覆盖原版缩放结果。省略的字段沿用基础属性或原版缩放结果。
+旅途滑块范围为 0.5 至 3 倍。属性组按 NPC 初始化时的有效难度选择，五档下限分别为 0.5、1、2、3、4。中间值用下方一档的固定数值。特殊种子可让有效难度超过滑块上限。省略 `legendary` 时沿用 `master`。省略 `journey` 时，低于 1 倍的属性沿用基础值或原版缩放结果。切换滑块后可生成新的 NPC 查看对应档位。
+
+可在注册表中填写 `pre_ai(npc)` 和 `post_ai(npc)`。每次 NPC 执行 AI 时先调用 `pre_ai`；返回 `false` 会跳过本次原版和自定义 AI，`post_ai` 仍会调用。省略返回值表示继续执行。回调在单机、服务端和客户端各自执行，涉及生成物品、弹幕或修改世界的操作需判断执行端。
+
+`pre_draw(npc)` 和 `post_draw(npc)` 在客户端围绕原版 NPC 绘制调用。`pre_draw` 返回 `false` 时跳过原版绘制，`post_draw` 仍会执行。Android 回调用于世界中的 NPC 绘制。
+
+`find_frame(npc, frame_height)` 在原版和内核处理 NPC 动画帧之后调用，可通过 PatchLib 修改 `npc.frame` 或 `npc.frameCounter`。第二个参数为单帧高度（像素）。该回调用于显示，游戏不自动同步它设置的状态。
 
 常用选项
 
 - `language`：NPC 名称和图鉴简介（`name` 与 `bestiary`/`flavor`）。
 - `loot`：死亡掉落，可用原版物品 ID 或物品名。
-- `on_death(npc)`：死亡时调用。
+- `on_death(npc)`：死亡时调用；多人游戏中仅服务端调用，掉落也由服务端生成。
+- `on_spawn(npc, source)`：原版生成 NPC 后调用。两个参数都是临时句柄，`source` 可能为 `nil`。
 - `spawn`：自然生成规则。不写时不会自然生成；可设置 `weight`、`time`、`depth`、`biomes` 和 `can_spawn(player)`。
 - `town`：[城镇 NPC](#城镇-npc) 的头像、对话、商店、入住条件和近战配置。
 
@@ -95,23 +118,53 @@ end
 | `town.names` | 可选的个人名字池，每个语言最多 256 个非空字符串。也可直接写列表，供所有语言共用 |
 | `town.shimmer_texture` | 可选的微光外观 PNG，与普通贴图使用同样的尺寸和帧布局，放在 `Resources/Image/` |
 | `town.dialogue` | 非空字符串组成的数组，按顺序轮流显示；不填时显示 `...`。台词按原文显示，不会从 `language` 自动切换 |
-| `town.shop` | 商店货架，最多 40 项。每项为 `{ item = 原版物品ID, copper = 铜币价格 }`；不填或留空时没有商店入口 |
+| `town.chat(npc)` | 每次打开对话时返回字符串，可通过 PatchLib 查询状态决定台词。返回 `nil` 或回调失败时沿用 `town.dialogue` |
+| `town.biomes` | 对原版群系的偏好，影响心情和商店价格 |
+| `town.shop` | 商店货架，最多 40 项。每项填写 `item` 和铜币价格 `copper`。不填或留空时没有商店入口 |
 | `town.can_move_in()` | 单人世界检查入住候选时调用，无参数。必须返回布尔值 `true` 才允许成为候选；省略时不会通过这条入住流程自行到访 |
 | `town.attack` | 可选的城镇近战配置；省略时不启用这套近战挥击 |
 
-`shop` 当前不接受物品名称或自定义物品引用。`item` 和 `copper` 都必须是正整数，价格最大为 `100000000` 铜币。自定义城镇 NPC 不使用原版心情和邻居偏好来调整价格。
+`item` 可填原版数字 ID 或自定义物品的完整名称 `loader_id:mod_id:name`。开店时找不到对应物品就跳过该商品，可用来做可选联动。`copper` 为正整数，最大为 `100000000`。游戏会按居民心情调整成交价。
 
 居民生成或获救时，从当前游戏语言的池随机选一个名字。未配置当前语言时用 `en`，两者都缺时只显示类别名。填空表可让对应语言只显示类别名。已取好的名字随 NPC 保存和同步，之后切换语言也保留原名。联机时由房主或服务端选名。
 
 配置 `town.shimmer_texture` 后，居民泡微光会按原版流程在普通和微光外观之间切换，类型 ID、个人名字和城镇头像保持原样。若同时设置 `shimmer.npc` 或 `shimmer.item`，原版会优先处理这些变形配置。
 
-在 `language.zh.no_home` 或其他语言的 `no_home` 中填写无家可归时的求房台词。留空时隐藏这段提示。价格仍按中性价格计算。
+在 `language.zh.no_home` 或其他语言的 `no_home` 中填写无家可归时的求房台词。省略时使用英语配置，英语也省略时只显示原版住房条件。
 
-### 入住和调试
+与居民对话时，「幸福度」按钮会显示原版按居住环境、拥挤程度等条件生成的心情报告。LuaLoader 为自定义居民提供了通用兜底台词，中文语言使用中文，其他语言使用英文。
+
+用 `language.zh.mood = { LoveSpace = "这儿够宽敞，正好练剑。" }` 覆盖一句心情台词。各语言独立配置，省略的句子沿用兜底。群系偏好台词使用 `LoveBiome`、`LikeBiome`、`DislikeBiome`、`HateBiome`，其中 `{BiomeName}` 会替换为群系名称。还支持 `FarFromHome`、`HateCrowded`、`DislikeCrowded`、`LoveSpace`、`LikeNPC_Princess` 和 `Content`。
+
+```lua
+town = {
+    biomes = { forest = "like", snow = "dislike" },
+}
+```
+
+可设置 `forest`、`snow`、`desert`、`jungle`、`ocean`、`underground`、`hallow` 和 `mushroom`，偏好为 `love`、`like`、`dislike` 或 `hate`。重叠群系由原版选取最高偏好。邻居偏好暂不支持。
+
+### 商品条件
+
+`mod.content.is_loaded("item", "loader_id:mod_id:name")` 可在游戏运行时判断联动物品是否已分配 ID。商店直接填完整名称即可。自定义商品和售卖条件需要配套更新 TEFKernel。
+
+每次打开商店时重新筛选。一个商品填了多个条件时，必须全部满足。
+
+```lua
+shop = {
+    { item = 8, copper = 50 },
+    { item = 9, copper = 100, moon_phase = 0, daytime = false },
+}
+```
+
+- `moon_phase` 取原版编号 0–7，从满月开始，4 是新月。
+- `hardmode`、`daytime`、`blood_moon` 接受布尔值。例如 `daytime = false` 表示只在夜间卖。
+- `condition` 接受无参数函数。可用 PatchLib 读取其他游戏状态，返回 `true` 才上架。
+- `price(base_copper)` 在每次打开商店时计算基础价格，返回正整数铜币。返回值不是有效价格或回调出错时跳过该商品。原版心情价格调整仍会应用。
+
+### 入住
 
 `town.can_move_in` 只负责资格，不负责找房、分配住房或直接刷出 NPC。游戏按原版周期检查房屋：没有合格空房时不会入住；有空房也可能要等下一次检查或其他优先候选。已有同类型 NPC 时不会再次成为新居民候选。这个回调和普通敌怪的 `spawn.can_spawn(player)` 是两条不同的路径。
-
-调试对话和商店时，可以先用 `mod.npc.spawn` 在世界坐标生成 NPC，不用等入住。要验证自动到访，请用没有这个 NPC 的单人世界，分别试无房和有合格空房两种情况。
 
 ### 近战和贴图帧
 
@@ -175,7 +228,22 @@ attack = {
 | `bestiary.tags` | 原版标签名列表，例如 `{ "Snow", "Surface" }`。支持 `CommonTags.SpawnConditions` 中的群系、时间、事件、入侵和视觉标签。未知标签会记录警告并跳过 |
 | `bestiary.exclude` | 设为 `true` 时隐藏条目，也可直接写 `bestiary = false`。NPC 名称仍正常显示 |
 
-`loot` 会展示在图鉴的掉落率预览中，支持 `chance` 或 `chance_numerator` 和 `chance_denominator`。捕获物品也会显示。预览不会额外生成掉落。
+`loot` 支持 `chance` 或 `chance_numerator` 和 `chance_denominator`，也可填写 `condition(npc)`：返回 `true` 时才参与掉落。条件在单机或服务端判断。
+
+```lua
+local drop_enabled = true
+
+local function can_drop(npc)
+    return drop_enabled
+end
+
+-- 写在 NPC 注册表中
+loot = {
+    { id = 23, chance = 0.5, condition = can_drop },
+}
+```
+
+掉落会展示在图鉴中，但图鉴目前不显示自定义条件，显示的概率是满足条件后的概率。捕获物品也会显示；预览不会额外生成掉落。
 
 `banner = { item = "lzup333.lualoader:my_mod:wisp_banner", kills = 50 }` 设置领取物品和每面所需击杀数，`kills` 默认 50。也可填写原版物品 ID，此时该物品的旗帜领取门槛会被覆盖。计数、领取通知和可领取状态走原版旗帜系统，支持存档和联机。摆放后的增益由图格样式决定，使用原版旗帜样式仍会获得该样式对应的增益。
 

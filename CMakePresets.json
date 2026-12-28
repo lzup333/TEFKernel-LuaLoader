@@ -60,34 +60,6 @@
       }
     },
     {
-      "name": "linux-x86-debug",
-      "inherits": "base-linux-cross",
-      "displayName": "Linux x86 Debug",
-      "description": "Build for Linux x86 (cross compile) - Debug",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_C_COMPILER": "clang",
-        "CMAKE_CXX_COMPILER": "clang++",
-        "CMAKE_C_FLAGS": "-m32",
-        "CMAKE_CXX_FLAGS": "-m32",
-        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/toolchains/linux-x86.cmake"
-      }
-    },
-    {
-      "name": "linux-x86-release",
-      "inherits": "base-linux-cross",
-      "displayName": "Linux x86 Release",
-      "description": "Build for Linux x86 (cross compile) - Release",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_COMPILER": "clang",
-        "CMAKE_CXX_COMPILER": "clang++",
-        "CMAKE_C_FLAGS": "-m32",
-        "CMAKE_CXX_FLAGS": "-m32",
-        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/toolchains/linux-x86.cmake"
-      }
-    },
-    {
       "name": "windows-x86_64-debug",
       "inherits": "base-windows",
       "displayName": "Windows x86_64 Debug",
@@ -107,28 +79,6 @@
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_COMPILER": "x86_64-w64-mingw32-gcc",
         "CMAKE_CXX_COMPILER": "x86_64-w64-mingw32-g++"
-      }
-    },
-    {
-      "name": "windows-x86-debug",
-      "inherits": "base-windows",
-      "displayName": "Windows x86 Debug",
-      "description": "Build for Windows x86 using MinGW-GCC - Debug",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_C_COMPILER": "i686-w64-mingw32-gcc",
-        "CMAKE_CXX_COMPILER": "i686-w64-mingw32-g++"
-      }
-    },
-    {
-      "name": "windows-x86-release",
-      "inherits": "base-windows",
-      "displayName": "Windows x86 Release",
-      "description": "Build for Windows x86 using MinGW-GCC - Release",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_COMPILER": "i686-w64-mingw32-gcc",
-        "CMAKE_CXX_COMPILER": "i686-w64-mingw32-g++"
       }
     },
     {
@@ -162,28 +112,12 @@
       "configurePreset": "linux-x86_64-release"
     },
     {
-      "name": "linux-x86-debug",
-      "configurePreset": "linux-x86-debug"
-    },
-    {
-      "name": "linux-x86-release",
-      "configurePreset": "linux-x86-release"
-    },
-    {
       "name": "windows-x86_64-debug",
       "configurePreset": "windows-x86_64-debug"
     },
     {
       "name": "windows-x86_64-release",
       "configurePreset": "windows-x86_64-release"
-    },
-    {
-      "name": "windows-x86-debug",
-      "configurePreset": "windows-x86-debug"
-    },
-    {
-      "name": "windows-x86-release",
-      "configurePreset": "windows-x86-release"
     },
     {
       "name": "android-arm64-debug",

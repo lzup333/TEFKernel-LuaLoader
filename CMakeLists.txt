@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.28.3)
 project(LuaLoader)
 
+if (NOT ANDROID AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    message(FATAL_ERROR "32-bit desktop targets are no longer supported.")
+endif()
+
 if(ANDROID AND NOT ANDROID_ABI STREQUAL "arm64-v8a")
     message(FATAL_ERROR "Android 仅支持 arm64-v8a")
 endif()
@@ -42,6 +46,7 @@ set(LUALOADER_SOURCES
         src/api/api_patch_struct.cpp
         src/api/api_patch_hook.cpp
         src/api/api_item.cpp
+        src/api/api_prefix.cpp
         src/api/api_settings.cpp
         src/api/api_audio.cpp
         src/api/api_recipe.cpp

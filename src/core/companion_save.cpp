@@ -4,7 +4,6 @@
 #include "json.hpp"
 #include "lua_state_lock.hpp"
 #include "logger.hpp"
-#include "managed_cstr.hpp"
 #include "patchlib/field.h"
 #include "patchlib/method.h"
 #include "patchlib/struct/string.h"
@@ -284,7 +283,7 @@ fs::path companion_path(patch_handle_t file, const char *extension) {
     patch_handle_t value = nullptr;
     if (!patchlib_method_invoke_args(path_getter, file, &value, nullptr) || !value)
         return {};
-    std::unique_ptr<char, decltype(&free_managed_cstr)> raw(patchlib_string_cstr(value), free_managed_cstr);
+    std::unique_ptr<char, decltype(&std::free)> raw(patchlib_string_cstr(value), std::free);
     patchlib_free(value);
     std::string name = raw ? raw.get() : "";
     auto path = fs::u8path(name);

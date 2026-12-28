@@ -32,6 +32,7 @@ struct LuaBuffEntry {
     std::string group;
     int apply_ref;
     int update_ref;
+    int npc_update_ref;
     std::string texture_path;
     std::vector<unsigned char> tex_pixels;
     int tex_w, tex_h;
@@ -41,8 +42,6 @@ struct LuaBuffEntry {
 };
 
 static std::vector<LuaBuffEntry *> g_lua_buffs;
-static std::map<std::string, std::string> g_lua_buff_lang;
-static bool g_buff_lang_hooked = false;
 
 /// 内核回调里的 handle 实际就是 LuaBuffEntry*。
 static LuaBuffEntry *buff_from_handle(terraria_buff_handle_t *h) {
@@ -77,39 +76,22 @@ static void lua_buff_update(terraria_buff_handle_t *current, patch_handle_t play
     pcall_log(L, 2, 0, "mod.buff.update");
 }
 
+static void lua_buff_update_npc(terraria_buff_handle_t *current, patch_handle_t npc, int index) {
+    LuaBuffEntry *e = buff_from_handle(current);
+    if (!e || e->npc_update_ref == LUA_NOREF || !call_ctx_alive(e->L, e->owner))
+        return;
+    lua_State *L = e->L;
+    lualoader::StateLock state_lock(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, e->npc_update_ref);
+    push_handle(L, npc);
+    lua_pushinteger(L, index);
+    pcall_log(L, 2, 0, "mod.buff.update_npc");
+}
+
 /// 懒加载 Buff 图标 Texture2D；内核直接消费 Texture2D（不包 Asset）。
 static patch_handle_t lua_buff_get_texture(terraria_buff_handle_t *current) {
-    LuaBuffEntry *e = buff_from_handle(current);
-    if (!e)
-        return PATCH_NULL;
-    if (!e->tex_tried) {
-        e->tex_tried = true;
-        if (!e->texture_path.empty() && !image::decode_png_file(e->texture_path, e->tex_pixels, e->tex_w, e->tex_h))
-            LOG_WARN("[mod.buff] 贴图解码失败: {}", e->texture_path);
-    }
-    if (e->tex_pixels.empty() || e->tex_w <= 0 || e->tex_h <= 0)
-        return PATCH_NULL;
-
-    const size_t w = static_cast<size_t>(e->tex_w), h = static_cast<size_t>(e->tex_h);
-    const size_t sz = w * h * 4;
-    auto *buf = static_cast<unsigned char *>(malloc(sz));
-    if (!buf)
-        return PATCH_NULL;
-#if defined(__ANDROID__)
-    // Android 纹理坐标系需 Y 轴翻转
-    for (size_t y = 0; y < h; ++y)
-        std::memcpy(buf + y * w * 4, e->tex_pixels.data() + (h - 1 - y) * w * 4, w * 4);
-#else
-    std::memcpy(buf, e->tex_pixels.data(), sz);
-#endif
-    premultiply_alpha(buf, sz);
-    const patch_handle_t tex = terraria_texture2d_create(e->tex_w, e->tex_h, TEXTURE_FORMAT_RGBA32, buf, sz);
-    free(buf);
-    if (!patchlib_is_valid(tex))
-        return PATCH_NULL;
-
-    /* 内核现在自己画图标，直接给 Texture2D（不再包 Asset） */
-    return tex;
+    auto *e = buff_from_handle(current);
+    return !e || e->texture_path.empty() ? PATCH_NULL : terraria_texture2d_load_png(e->texture_path.c_str());
 }
 
 // ---- 本地化 ----
@@ -148,123 +130,18 @@ static int culture_from_key(const char *key) {
     return 0;
 }
 
-static std::string json_escape(const std::string &in) {
-    std::string o;
-    o.reserve(in.size() + 8);
-    for (char ch : in) {
-        const auto c = static_cast<unsigned char>(ch);
-        switch (c) {
-        case '"':
-            o += "\\\"";
-            break;
-        case '\\':
-            o += "\\\\";
-            break;
-        case '\n':
-            o += "\\n";
-            break;
-        case '\r':
-            o += "\\r";
-            break;
-        case '\t':
-            o += "\\t";
-            break;
-        default:
-            if (c < 0x20) {
-                char b[8];
-                std::snprintf(b, sizeof b, "\\u%04x", c);
-                o += b;
-            } else
-                o += static_cast<char>(c);
-        }
-    }
-    return o;
-}
-
-/// 重建每种语言的 JSON：
-/// { "buff_name_<loader>_<mod>": { "<name>": "..." },
-///   "buff_tooltip_<loader>_<mod>": { "<name>": "..." } }
-/// 键名与内核 buff_manager 的 buff_name / buff_tooltip 约定一致。
-/// 语言表变化时重建 Buff 的本地化 JSON 缓存。
-static void rebuild_buff_language_cache() {
-    g_lua_buff_lang.clear();
-    typedef std::vector<std::pair<std::string, std::string>> EntryList;
-    for (int c = 1; c <= 12; ++c) {
-        std::map<std::string, EntryList> names, descs;
-        for (LuaBuffEntry *e : g_lua_buffs) {
-            const auto it = e->lang.find(c);
-            if (it == e->lang.end())
-                continue;
-            const std::string mod = e->owner ? e->owner->mod_id : std::string("?");
-            if (!it->second.first.empty())
-                names[mod].emplace_back(e->name, it->second.first);
-            if (!it->second.second.empty())
-                descs[mod].emplace_back(e->name, it->second.second);
-        }
-        std::string json = "{";
-        bool first = true;
-        const auto emit = [&](const char *prefix, const std::map<std::string, EntryList> &m) {
-            for (const auto &kv : m) {
-                if (!first)
-                    json += ",";
-                first = false;
-                json += "\"";
-                json += prefix;
-                json += "_";
-                json += LUALOADER_PKG_ID;
-                json += "_";
-                json += json_escape(kv.first);
-                json += "\":{";
-                bool f2 = true;
-                for (const auto &p : kv.second) {
-                    if (!f2)
-                        json += ",";
-                    f2 = false;
-                    json += "\"";
-                    json += json_escape(p.first);
-                    json += "\":\"";
-                    json += json_escape(p.second);
-                    json += "\"";
-                }
-                json += "}";
-            }
-        };
-        emit("buff_name", names);
-        emit("buff_tooltip", descs);
-        json += "}";
-        g_lua_buff_lang[std::to_string(c)] = std::move(json);
+static void update_buff_language(LuaBuffEntry *e) {
+    const std::string suffix = std::string(LUALOADER_PKG_ID) + "_" + e->owner->mod_id;
+    for (const auto &l : e->lang) {
+        auto c = static_cast<language_culture_t>(l.first);
+        if (!l.second.first.empty())
+            terraria_language_manager_set_text(e, c, ("buff_name_" + suffix).c_str(), e->name.c_str(), l.second.first.c_str());
+        if (!l.second.second.empty())
+            terraria_language_manager_set_text(e, c, ("buff_tooltip_" + suffix).c_str(), e->name.c_str(), l.second.second.c_str());
     }
 }
-
-/// 内核语言回调：语言切换后刷新 Lang 缓存，并返回本地化 JSON。
-static const char *lua_buff_language(const language_culture_t culture) {
-    static int last_culture = 0;
-    const int current = static_cast<int>(culture);
-    if (current > 0 && current != last_culture) {
-        last_culture = current;
-        /* 内核用新语言重建 Lang._buffNameCache / _buffDescriptionCache。 */
-        if (terraria_buff_manager_refresh_display_text)
-            terraria_buff_manager_refresh_display_text(nullptr);
-    }
-    const auto it = g_lua_buff_lang.find(std::to_string(current));
-    return it == g_lua_buff_lang.end() ? "{}" : it->second.c_str();
-}
-
-/// 懒注册内核语言回调（全局只注册一次）。
-static void ensure_buff_language_hook() {
-    if (g_buff_lang_hooked)
-        return;
-    g_buff_lang_hooked = true;
-    terraria_language_manager_register_callback(lua_buff_language);
-}
-
-/// 注销内核语言回调（加载器关闭时调用）。
 void shutdown_buff_hooks() {
-    if (!g_buff_lang_hooked)
-        return;
-    if (terraria_language_manager_unregister_callback)
-        terraria_language_manager_unregister_callback(lua_buff_language);
-    g_buff_lang_hooked = false;
+    for (auto *e : g_lua_buffs) terraria_language_manager_remove_texts(e);
 }
 
 // ---- register ----
@@ -290,10 +167,21 @@ static int l_buff_register(lua_State *L) {
     static const char *const allowed[] = {
         "name", "texture", "debuff", "no_time", "pvp", "light_pet",
         "vanity_pet", "persist_on_death", "priority", "group",
-        "apply", "update", "language",
+        "apply", "update", "update_npc", "reapply_cap", "npc_reapply_cap", "language",
     };
     validate_content_keys(L, 1, "mod.buff.register", buff_name.c_str(), allowed,
                           sizeof(allowed) / sizeof(allowed[0]));
+
+    lua_getfield(L, 1, "reapply_cap");
+    const lua_Integer cap = luaL_optinteger(L, -1, 0);
+    lua_pop(L, 1);
+    if (cap < 0 || cap > INT32_MAX)
+        return luaL_error(L, "mod.buff.register: invalid reapply_cap");
+    lua_getfield(L, 1, "npc_reapply_cap");
+    const lua_Integer npc_cap = luaL_optinteger(L, -1, 0);
+    lua_pop(L, 1);
+    if (npc_cap < 0 || npc_cap > INT32_MAX)
+        return luaL_error(L, "mod.buff.register: invalid npc_reapply_cap");
 
     auto *e = new LuaBuffEntry();
     std::memset(&e->buff, 0, sizeof(e->buff));
@@ -302,6 +190,7 @@ static int l_buff_register(lua_State *L) {
     e->name = buff_name;
     e->apply_ref = LUA_NOREF;
     e->update_ref = LUA_NOREF;
+    e->npc_update_ref = LUA_NOREF;
     e->tex_w = e->tex_h = 0;
     e->tex_tried = false;
     e->registered = false;
@@ -351,6 +240,12 @@ static int l_buff_register(lua_State *L) {
     lua_getfield(L, 1, "update");
     if (lua_isfunction(L, -1))
         e->update_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+        lua_pop(L, 1);
+
+    lua_getfield(L, 1, "update_npc");
+    if (lua_isfunction(L, -1))
+        e->npc_update_ref = luaL_ref(L, LUA_REGISTRYINDEX);
     else
         lua_pop(L, 1);
 
@@ -415,16 +310,35 @@ static int l_buff_register(lua_State *L) {
             luaL_unref(L, LUA_REGISTRYINDEX, e->apply_ref);
         if (e->update_ref != LUA_NOREF)
             luaL_unref(L, LUA_REGISTRYINDEX, e->update_ref);
+        if (e->npc_update_ref != LUA_NOREF)
+            luaL_unref(L, LUA_REGISTRYINDEX, e->npc_update_ref);
         delete e;
         lua_pushnil(L);
         return 1;
     }
 
     e->registered = true;
+    const bool npc_update_ok = e->npc_update_ref == LUA_NOREF ||
+        (terraria_buff_manager_set_npc_update &&
+         terraria_buff_manager_set_npc_update(&e->buff, lua_buff_update_npc));
+    const bool cap_ok = cap == 0 ||
+        (terraria_buff_manager_set_reapply_cap &&
+         terraria_buff_manager_set_reapply_cap(&e->buff, static_cast<int>(cap)));
+    const bool npc_cap_ok = npc_cap == 0 ||
+        (terraria_buff_manager_set_npc_reapply_cap &&
+         terraria_buff_manager_set_npc_reapply_cap(&e->buff, static_cast<int>(npc_cap)));
+    if (!npc_update_ok || !cap_ok || !npc_cap_ok) {
+        terraria_buff_manager_unregister_buff(&e->buff);
+        luaL_unref(L, LUA_REGISTRYINDEX, e->npc_update_ref);
+        if (e->update_ref != LUA_NOREF)
+            luaL_unref(L, LUA_REGISTRYINDEX, e->update_ref);
+        if (e->apply_ref != LUA_NOREF)
+            luaL_unref(L, LUA_REGISTRYINDEX, e->apply_ref);
+        delete e;
+        return luaL_error(L, "mod.buff.register: requested Buff options require a compatible TEFKernel");
+    }
     g_lua_buffs.push_back(e);
-    rebuild_buff_language_cache();
-    ensure_buff_language_hook();
-    LOG_INFO("[mod.buff] 已注册 {}", buff_name);
+    update_buff_language(e);
     lua_pushboolean(L, true);
     return 1;
 }
@@ -470,16 +384,48 @@ static int l_buff_remove(lua_State *L) {
     return 0;
 }
 
+static int npc_buff_id(lua_State *L) {
+    if (lua_isinteger(L, 1))
+        return static_cast<int>(lua_tointeger(L, 1));
+    return resolve_content_id(TERRARIA_CONTENT_BUFF, check_content_reference(L, 1));
+}
+
+static int l_buff_add_npc(lua_State *L) {
+    int id = npc_buff_id(L);
+    patch_handle_t npc = to_handle(L, 2);
+    int time = static_cast<int>(luaL_checkinteger(L, 3));
+    lua_pushinteger(L, terraria_buff_manager_add_npc ?
+                    terraria_buff_manager_add_npc(id, npc, time) : -1);
+    return 1;
+}
+
+static int l_buff_npc_time(lua_State *L) {
+    int id = npc_buff_id(L);
+    patch_handle_t npc = to_handle(L, 2);
+    lua_pushinteger(L, terraria_buff_manager_npc_time ?
+                    terraria_buff_manager_npc_time(id, npc) : 0);
+    return 1;
+}
+
+static int l_buff_remove_npc(lua_State *L) {
+    int id = npc_buff_id(L);
+    patch_handle_t npc = to_handle(L, 2);
+    lua_pushboolean(L, terraria_buff_manager_remove_npc &&
+                    terraria_buff_manager_remove_npc(id, npc));
+    return 1;
+}
+
 static const luaL_Reg mod_buff_functions[] = {
     {"register", l_buff_register}, {"add", l_buff_add},
-    {"time", l_buff_time},         {"remove", l_buff_remove},         {nullptr, nullptr},
+    {"time", l_buff_time}, {"remove", l_buff_remove},
+    {"add_npc", l_buff_add_npc}, {"npc_time", l_buff_npc_time},
+    {"remove_npc", l_buff_remove_npc}, {nullptr, nullptr},
 };
 
-/// 注销某个 Mod 的所有 Buff：内核注销 → 释放 Lua 引用 → 删条目 → 重建语言缓存。
+/// 注销某个 Mod 的 Buff，并释放 Lua 引用和文本。
 void unregister_buffs(lua_mod_handle_t *handle) {
     if (!handle)
         return;
-    bool changed = false;
     for (size_t i = g_lua_buffs.size(); i-- > 0;) {
         LuaBuffEntry *e = g_lua_buffs[i];
         if (e->owner != handle)
@@ -491,13 +437,13 @@ void unregister_buffs(lua_mod_handle_t *handle) {
                 luaL_unref(handle->L, LUA_REGISTRYINDEX, e->apply_ref);
             if (e->update_ref != LUA_NOREF)
                 luaL_unref(handle->L, LUA_REGISTRYINDEX, e->update_ref);
+            if (e->npc_update_ref != LUA_NOREF)
+                luaL_unref(handle->L, LUA_REGISTRYINDEX, e->npc_update_ref);
         }
+        terraria_language_manager_remove_texts(e);
         delete e;
         g_lua_buffs.erase(g_lua_buffs.begin() + static_cast<long>(i));
-        changed = true;
     }
-    if (changed)
-        rebuild_buff_language_cache();
 }
 
 /// 把 mod.buff 相关函数注册到当前 table。

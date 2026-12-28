@@ -39,6 +39,7 @@
 #define TEFKERNEL_TILE_MANAGER_H
 
 #include "../../patchlib/type.h"
+#include "../core/tile_manager.h"
 #include "../../tef_api.h"
 
 #include <stdbool.h>
@@ -219,25 +220,43 @@ typedef struct terraria_tile_handle_t {
  * Re-registering the same loader/mod/name updates the stored pointer while
  * preserving its assigned runtime ID.
  */
-DEFINE_FUNCTION(bool, terraria_tile_manager_register_tile,
-                terraria_tile_handle_t *tile)
+
 
 /** 注册图格及其高亮描边贴图。回调返回由内核释放的 Asset 句柄。 */
 DEFINE_FUNCTION(bool, terraria_tile_manager_register_with_outline,
                 terraria_tile_handle_t *tile,
                 patch_handle_t (*get_outline)(terraria_tile_handle_t *))
 
+/** 原版电线处理后调用；x/y 是被电线触发的图格坐标。 */
+DEFINE_FUNCTION(bool, terraria_tile_manager_set_wire_callback,
+                terraria_tile_handle_t *tile,
+                void (*callback)(terraria_tile_handle_t *, int, int))
+
+/** 自定义放置与破坏检查，返回 false 可拒绝操作。 */
+typedef bool (*terraria_tile_rule_t)(terraria_tile_handle_t *, int x, int y);
+DEFINE_FUNCTION(bool, terraria_tile_manager_set_rules, terraria_tile_handle_t *tile,
+                terraria_tile_rule_t place, terraria_tile_rule_t kill)
+
+/** 竖排贴图动画，frame_height 包含每帧之间的间距。frames 为 0 时移除。 */
+DEFINE_FUNCTION(bool, terraria_tile_manager_set_animation, terraria_tile_handle_t *tile,
+                int frames, int frame_height, int ticks_per_frame)
+
+/** 交互成功后单独播放。容器打开时保持末帧，关闭时倒放。与循环动画互斥。 */
+DEFINE_FUNCTION(bool, terraria_tile_manager_set_interaction_animation, terraria_tile_handle_t *tile,
+                int frames, int frame_height, int ticks_per_frame)
+
+DEFINE_FUNCTION(bool, terraria_tile_manager_set_random_update_callback,
+                terraria_tile_handle_t *tile,
+                void (*callback)(terraria_tile_handle_t *, int, int))
+
 /** Remove a previously registered tile. */
-DEFINE_FUNCTION(bool, terraria_tile_manager_unregister_tile,
-                terraria_tile_handle_t *tile)
+
 
 /** Resolve a registered tile by its runtime TileID. */
-DEFINE_FUNCTION(terraria_tile_handle_t *, terraria_tile_manager_get_tile,
-                int runtime_id)
+
 
 /** Resolve a registered tile by loader/mod/internal_name. */
-DEFINE_FUNCTION(terraria_tile_handle_t *, terraria_tile_manager_find_tile,
-                const char *loader, const char *mod, const char *name)
+
 
 /** Return the captured vanilla TileID.Count. */
 DEFINE_FUNCTION(int, terraria_tile_id_get_count, void)
@@ -245,6 +264,12 @@ DEFINE_FUNCTION(int, terraria_tile_id_get_count, void)
 /** Set symmetric Main.tileMerge[a][b] and ChecksForMerge flags at runtime. */
 DEFINE_FUNCTION(void, terraria_tile_manager_set_merge,
                 int tile_a, int tile_b, bool merge)
+
+/* 复制名称与 ID，待静态初始化时解析；注销图格时释放。 */
+DEFINE_FUNCTION(bool, terraria_tile_manager_set_references,
+                terraria_tile_handle_t *tile, const char *drop,
+                const char *const *merge, size_t merge_count, const int *merge_ids, size_t merge_id_count,
+                const char *const *adjacent, size_t adjacent_count, const int *adjacent_ids, size_t adjacent_id_count)
 
 /* ==================== 容器（物品槽位） ==================== */
 

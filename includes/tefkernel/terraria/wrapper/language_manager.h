@@ -31,8 +31,8 @@
 #ifndef LANGUAGE_MANAGER_H
 #define LANGUAGE_MANAGER_H
 
-#include "../patchlib/type.h"
-#include "../tef_api.h"
+#include "../../patchlib/type.h"
+#include "../../tef_api.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -52,6 +52,14 @@ typedef enum {
   LANGUAGE_KOREAN = 11,
   LANGUAGE_CHINESE_TRADITIONAL = 12
 } language_culture_t;
+
+/* 登记游戏本地化键值，内核复制字符串；owner 用于卸载时清理。 */
+DEFINE_FUNCTION(bool, terraria_language_manager_set_text, const void *owner,
+                language_culture_t culture, const char *category, const char *key, const char *text)
+DEFINE_FUNCTION(void, terraria_language_manager_remove_texts, const void *owner)
+/* 为城镇 NPC 填入通用心情文本；随后可用 set_text 覆盖。 */
+DEFINE_FUNCTION(void, terraria_language_manager_npc_moods, const void *owner,
+                const char *loader, const char *mod, const char *name)
 
 /**
  * @brief 创建一个本地化文本对象

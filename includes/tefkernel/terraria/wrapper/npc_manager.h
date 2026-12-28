@@ -37,6 +37,7 @@
 #ifndef TEFFKERNEL_TERRARIA_NPC_MANAGER_H
 #define TEFFKERNEL_TERRARIA_NPC_MANAGER_H
 
+#include "../core/npc_manager.h"
 #include "../../tef_api.h"
 #include "../../patchlib/type.h"
 #include "../../tefstd/vector.h"
@@ -47,6 +48,28 @@ extern "C" {
 #endif
 
 typedef struct terraria_npc_handle_t terraria_npc_handle_t;
+
+/* pre_ai 返回 false 时跳过原版与自定义 AI，post_ai 仍会调用。
+ * NPC 实例句柄仅在回调期间有效。 */
+typedef bool (*terraria_npc_pre_ai_fn)(terraria_npc_handle_t *, patch_handle_t);
+typedef void (*terraria_npc_post_ai_fn)(terraria_npc_handle_t *, patch_handle_t);
+DEFINE_FUNCTION(bool, terraria_npc_manager_set_ai_callbacks,
+                terraria_npc_handle_t *npc, terraria_npc_pre_ai_fn pre_ai,
+                terraria_npc_post_ai_fn post_ai)
+
+/* 原版和内核的 NPC 帧处理完成后调用。height 为单帧高度。 */
+DEFINE_FUNCTION(bool, terraria_npc_manager_set_frame_callback,
+                terraria_npc_handle_t *npc,
+                void (*callback)(terraria_npc_handle_t *, patch_handle_t, int))
+
+DEFINE_FUNCTION(bool, terraria_npc_manager_set_draw_callbacks,
+                terraria_npc_handle_t *npc,
+                terraria_npc_pre_ai_fn pre_draw, terraria_npc_post_ai_fn post_draw)
+
+/* 原版 NPC.OnSpawn 完成后调用，source 可能为空，两个句柄仅在回调期间有效。 */
+DEFINE_FUNCTION(bool, terraria_npc_manager_set_spawn_callback,
+                terraria_npc_handle_t *npc,
+                void (*callback)(terraria_npc_handle_t *, patch_handle_t, patch_handle_t))
 
 typedef struct terraria_npc_ops_t {
     /**
@@ -151,19 +174,17 @@ typedef struct terraria_npc_handle_t {
  * @brief 注册自定义 NPC
  * @warning 需在 Main.Initialize 之前调用
  */
-DEFINE_FUNCTION(bool, terraria_npc_manager_register_npc,
-                terraria_npc_handle_t* npc_handle)
 
-DEFINE_FUNCTION(bool, terraria_npc_manager_unregister_npc_by_id, int runtime_id)
 
-DEFINE_FUNCTION(bool, terraria_npc_manager_unregister_npc, terraria_npc_handle_t* npc_handle)
 
-DEFINE_FUNCTION(terraria_npc_handle_t*, terraria_npc_manager_get_npc, int runtime_id)
 
-DEFINE_FUNCTION(tefstd_vector_t*, terraria_npc_manager_get_npcs)
 
-DEFINE_FUNCTION(terraria_npc_handle_t*, terraria_npc_manager_find_npc,
-                const char* loader, const char* mod, const char* name)
+
+
+
+
+
+
 
 /** 原版 NPCID.Count（自定义 id 从它开始） */
 DEFINE_FUNCTION(int, terraria_npc_id_get_count)
@@ -179,6 +200,19 @@ typedef struct terraria_npc_shop_offer_t {
     int item_id;
     int copper;
 } terraria_npc_shop_offer_t;
+
+/* 商品名称由内核复制；条件回调返回 false 时隐藏商品。 */
+typedef struct terraria_npc_named_offer_t {
+    const char *item_name;
+    int item_id;
+    int copper;
+    int moon_phase; /* -1 不限制。 */
+    int hardmode, daytime, blood_moon; /* -1 不限制，0/1 为所需状态。 */
+} terraria_npc_named_offer_t;
+
+DEFINE_FUNCTION(bool, terraria_npc_manager_set_named_shop, terraria_npc_handle_t *npc,
+                const terraria_npc_named_offer_t *offers, size_t count,
+                bool (*condition)(terraria_npc_handle_t *, size_t))
 
 /** 主动近战攻击。原版 AI 入口靠 NPCID.Sets 四张表（AttackType 等），
  * 执行段的伤害/判定矩形却按原版 type 硬编码——自定义 type 由内核
@@ -208,6 +242,24 @@ typedef struct terraria_npc_town_config_t {
 DEFINE_FUNCTION(bool, terraria_npc_manager_configure_town,
                 terraria_npc_handle_t *npc, const terraria_npc_town_config_t *config)
 
+/* 每次打开商店时解析商品 ID。返回 0 时跳过该商品。 */
+DEFINE_FUNCTION(bool, terraria_npc_manager_set_shop_resolver,
+                terraria_npc_handle_t *npc, int (*filter)(terraria_npc_handle_t *, size_t))
+
+/* 每次交谈时取得台词，返回值由回调方持有，内核会立即复制。NULL 使用原有台词。 */
+DEFINE_FUNCTION(bool, terraria_npc_manager_set_chat_callback,
+                terraria_npc_handle_t *npc,
+                const char *(*callback)(terraria_npc_handle_t *, patch_handle_t))
+
+/* 打开商店时计算商品基础价格。返回正整数铜币；返回 0 则跳过商品。 */
+DEFINE_FUNCTION(bool, terraria_npc_manager_set_shop_price_callback,
+                terraria_npc_handle_t *npc,
+                int (*callback)(terraria_npc_handle_t *, size_t, int))
+
+/* 设置原版群系偏好：level 为 100、50、-50 或 -100。 */
+DEFINE_FUNCTION(bool, terraria_npc_manager_set_biome_affection,
+                terraria_npc_handle_t *npc, const char *biome, int level)
+
 /* 配置城镇 NPC 后、首次绘制前设置头像。回调返回由内核释放的 Asset<Texture2D> 句柄。 */
 DEFINE_FUNCTION(bool, terraria_npc_manager_configure_town_head,
                 terraria_npc_handle_t *npc,
@@ -225,6 +277,16 @@ typedef struct terraria_npc_drop_info_t {
     int min_stack;
     int max_stack;
 } terraria_npc_drop_info_t;
+
+/* 掉落规则使用完整物品名或原版 ID；条件在掉落时执行。 */
+typedef struct terraria_npc_loot_t {
+    const char *item_name;
+    int item_id, chance_numerator, chance_denominator, min_stack, max_stack;
+    bool (*condition)(terraria_npc_handle_t *, patch_handle_t, size_t);
+} terraria_npc_loot_t;
+
+DEFINE_FUNCTION(bool, terraria_npc_manager_set_loot, terraria_npc_handle_t *npc,
+                const terraria_npc_loot_t *rules, size_t count)
 
 /** 普通 NPC 的捕捉、微光、救援、图鉴、旗帜、智能交互和描边扩展配置。
  *  未使用的数值字段约定：catch_item/banner_item/rescue_to_npc 用 0 关闭；
@@ -260,14 +322,32 @@ typedef struct terraria_npc_extra_config_t {
     size_t town_name_pool_count;
     patch_handle_t (*get_shimmer_texture)(terraria_npc_handle_t *npc);
     patch_handle_t (*get_outline_texture)(terraria_npc_handle_t *npc, int frame);
+    /* 对话目标选中后调用；非城镇 NPC 可要求收起空白对话框。 */
+    void (*on_interact)(terraria_npc_handle_t *npc, patch_handle_t instance, patch_handle_t player);
+    bool close_interaction_chat;
+    const char *outline_texture_path; /* 纵向排列的描边 PNG，配置时复制路径。 */
 } terraria_npc_extra_config_t;
 
 /* 注册后、首次生成/初始化前配置；重复调用会覆盖旧配置并立即同步相关 Sets。 */
 DEFINE_FUNCTION(bool, terraria_npc_manager_configure_extra,
                 terraria_npc_handle_t *npc, const terraria_npc_extra_config_t *config)
 
+/* 在静态初始化时解析名称；图鉴掉落从 set_loot 的规则生成。 */
+typedef struct {
+    const char *catch_item, *shimmer_npc, *shimmer_item, *banner_item, *rescue_npc;
+} terraria_npc_extra_refs_t;
+DEFINE_FUNCTION(bool, terraria_npc_manager_configure_named_extra,
+                terraria_npc_handle_t *npc, const terraria_npc_extra_config_t *config,
+                const terraria_npc_extra_refs_t *refs)
+
 /** 查询救援型自定义 NPC 当前世界是否已完成救援。 */
 DEFINE_FUNCTION(bool, terraria_npc_manager_is_npc_rescued, int runtime_id)
+
+DEFINE_FUNCTION(bool, terraria_npc_manager_set_difficulty_stats,
+                terraria_npc_handle_t *npc,
+                void (*callback)(terraria_npc_handle_t *, patch_handle_t, float))
+
+DEFINE_FUNCTION(bool, terraria_npc_manager_enable_scaling, terraria_npc_handle_t *npc)
 
 #ifdef __cplusplus
 }

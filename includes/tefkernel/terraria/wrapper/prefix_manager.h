@@ -31,6 +31,7 @@
 #ifndef TEFKERNEL_PREFIX_MANAGER_H
 #define TEFKERNEL_PREFIX_MANAGER_H
 
+#include "../core/prefix_manager.h"
 #include "../../tef_api.h"
 #include "../../patchlib/type.h"
 #include "../../tefstd/vector.h"
@@ -105,17 +106,18 @@ typedef struct terraria_prefix_handle_t {
  * @return 成功 true；槽位耗尽（>=256）返回 false
  * @warning 需在 Main.Initialize 之前调用（否则分配不到有效 runtime_id）
  */
-DEFINE_FUNCTION(bool, terraria_prefix_manager_register_prefix,
-                terraria_prefix_handle_t *prefix_handle)
 
-DEFINE_FUNCTION(bool, terraria_prefix_manager_unregister_prefix_by_id, int runtime_id)
 
-DEFINE_FUNCTION(terraria_prefix_handle_t*, terraria_prefix_manager_get_prefix, int runtime_id)
 
-DEFINE_FUNCTION(tefstd_vector_t*, terraria_prefix_manager_get_prefixes)
 
-DEFINE_FUNCTION(terraria_prefix_handle_t*, terraria_prefix_manager_find_prefix,
-                const char* loader, const char* mod, const char* name)
+/** 按注册句柄注销，支持 ID 分配前的加载回滚。应在加载回滚或清理阶段调用。 */
+
+
+
+
+
+
+
 
 /** 原版 PrefixID.Count（自定义 runtime_id 从它开始） */
 DEFINE_FUNCTION(int, terraria_prefix_id_get_count)

@@ -29,18 +29,9 @@ const char *check_content_reference(lua_State *L, int index) {
 }
 
 int resolve_content_id(terraria_content_kind_t kind, const std::string &reference) {
-    if (!is_content_reference(reference) || !terraria_content_find)
+    if (!is_content_reference(reference) || !terraria_content_resolve)
         return -1;
-
-    const auto first = reference.find(':');
-    const auto second = reference.find(':', first + 1);
-    const auto loader_id = reference.substr(0, first);
-    const auto mod_id = reference.substr(first + 1, second - first - 1);
-    terraria_content_info_t info{};
-    if (!terraria_content_find(kind, loader_id.c_str(), mod_id.c_str(),
-                               reference.c_str() + second + 1, &info))
-        return -1;
-    return info.runtime_id;
+    return terraria_content_resolve(kind, reference.c_str());
 }
 
 // ========================================================================
@@ -211,13 +202,34 @@ void read_flat_content_fields(lua_State *L, const int table_index,
             luaL_error(L, "%s(%s): 字段 %s 的值类型不匹配", api_name,
                        content_name, key);
         }
-        out.push_back({field, type, value, ref_default_value(L, -1, type)});
+        out.push_back({field, type, value, ref_default_value(L, -1, type), key});
         lua_pop(L, 1);
     }
     /* 字段句柄要随注册项存活；桌面端不能提前释放其 class。 */
 #if defined(__ANDROID__)
     patchlib_free(cls);
 #endif
+}
+
+bool register_content_defaults(terraria_content_kind_t kind, void *content,
+                               std::vector<LuaItemFieldValue> &defaults) {
+    if (!terraria_content_set_default)
+        return false;
+    for (auto &field : defaults) {
+        bool ok;
+        if (field.type == PATCH_OBJECT || field.type == PATCH_POINTER) {
+            auto value = reinterpret_cast<patch_handle_t>(static_cast<uintptr_t>(field.value));
+            ok = terraria_content_set_object_default(kind, content, field.name.c_str(), value);
+        } else if ((field.type >= PATCH_INT8 && field.type <= PATCH_DOUBLE) || field.type == PATCH_CHAR) {
+            ok = terraria_content_set_default(kind, content, field.name.c_str(), field.type, &field.value);
+        } else {
+            continue;
+        }
+        if (!ok)
+            return false;
+        field.in_kernel = true;
+    }
+    return true;
 }
 
 void push_handle(lua_State *L, const patch_handle_t h) {

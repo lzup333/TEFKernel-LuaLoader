@@ -1,6 +1,6 @@
 #include "api_internal.hpp"
 
-#include "managed_cstr.hpp"
+#include <cstdlib>
 
 namespace lualoader::lua_api {
 
@@ -158,7 +158,7 @@ void push_managed_string(lua_State *L, const patch_handle_t str) {
         return;
     }
     lua_pushstring(L, c);
-    free_managed_cstr(c);
+    std::free(c);
 }
 
 /// 非静态字段必须给 instance。

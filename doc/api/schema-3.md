@@ -19,7 +19,7 @@ end
 
 ## 玩家事件
 
-在入口脚本中声明需要的函数。回调在对应的游戏逻辑完成后执行。
+在入口脚本中声明需要的函数。
 
 | 函数 | 调用时机 |
 |---|---|
@@ -27,6 +27,9 @@ end
 | `on_UpdateBuffs(player)` | 游戏更新玩家 Buff 后 |
 | `on_UpdateEquips(player)` | 游戏更新装备效果后 |
 | `on_ItemCheck(player)` | 游戏处理本次物品检查后，每次检查都可能调用 |
+| `on_Hurt(player, damage)` | 实际受到伤害后；`damage` 是实际伤害 |
+| `on_Death(player, damage)` | 开始处理死亡前；`damage` 是传入死亡处理的伤害 |
+| `on_Respawn(player)` | 死亡复活完成后；进入世界和传送不会触发 |
 
 可以直接读写生命、魔力和移动属性。例如在装备效果更新后增加移动速度：
 
@@ -39,7 +42,7 @@ end
 - 整数属性：`life`、`max_life`、`mana`、`max_mana`、`defense`、`immune_time`。上限是当前生效的上限，无敌时间以游戏帧计。
 - 小数属性：`move_speed`、`max_run_speed`、`run_acceleration`、`gravity`。
 
-`player` 只在当前回调内可用。这些回调跟随游戏的玩家更新，可能收到其他玩家。每帧由游戏重新计算的属性应在对应的事件里修改。
+`player` 只在当前回调内可用。这些回调跟随当前设备上的游戏逻辑，可能收到其他玩家；不会自动发送自定义网络消息。每帧由游戏重新计算的属性应在对应的事件里修改。
 
 存档与联机生命周期：
 

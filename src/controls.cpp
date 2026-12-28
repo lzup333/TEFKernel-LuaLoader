@@ -12,7 +12,7 @@
 #include "logger.hpp"
 #include "patchlib/method.h"
 #include "patchlib/type.h"
-#include "tefkernel/terraria/content/button_manager.h"
+#include "tefkernel/terraria/wrapper/button_manager.h"
 
 #include <cstring>
 #include <filesystem>

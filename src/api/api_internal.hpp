@@ -8,7 +8,8 @@
 #pragma once
 
 #include "lua_api.hpp"
-#include "tefkernel/terraria/content/content_api.h"
+#include "tefkernel/terraria/core/content_api.h"
+#include "tefkernel/terraria/wrapper/content_defaults.h"
 #include "lua_state_lock.hpp"
 
 #include <cctype>
@@ -48,15 +49,15 @@ extern "C" {
 #include "tefkernel/tefstd/vector.h"
 
 #include "tefkernel/terraria/asset.h"
-#include "tefkernel/terraria/content/item_manager.h"
-#include "tefkernel/terraria/content/projectile_manager.h"
-#include "tefkernel/terraria/content/npc_manager.h"
-#include "tefkernel/terraria/content/buff_manager.h"
-#include "tefkernel/terraria/content/tile_manager.h"
-#include "tefkernel/terraria/content/audio_manager.h"
+#include "tefkernel/terraria/wrapper/item_manager.h"
+#include "tefkernel/terraria/wrapper/projectile_manager.h"
+#include "tefkernel/terraria/wrapper/npc_manager.h"
+#include "tefkernel/terraria/wrapper/buff_manager.h"
+#include "tefkernel/terraria/wrapper/tile_manager.h"
+#include "tefkernel/terraria/wrapper/audio_manager.h"
 #include "tefkernel/terraria/netmanager.h"
-#include "tefkernel/terraria/language_manager.h"
-#include "tefkernel/terraria/recipe_manager.h"
+#include "tefkernel/terraria/wrapper/language_manager.h"
+#include "tefkernel/terraria/wrapper/recipe_manager.h"
 #include "tefkernel/terraria/texture2d.h"
 
 #include "image_decode.hpp"
@@ -117,7 +118,12 @@ struct LuaItemFieldValue {
     patch_type_t type;
     uint64_t value;
     int ref; ///< 引用类型（object/pointer）字段的 Lua registry 引用，保活来源；数值字段为 LUA_NOREF
+    std::string name;
+    bool in_kernel = false;
 };
+
+bool register_content_defaults(terraria_content_kind_t kind, void *content,
+                               std::vector<LuaItemFieldValue> &defaults);
 
 int ref_default_value(lua_State *L, int idx, patch_type_t type);
 void unref_default_values(lua_State *L, std::vector<LuaItemFieldValue> &defaults);
@@ -133,16 +139,13 @@ void read_flat_content_fields(lua_State *L, int table_index,
 void validate_content_keys(lua_State *L, int table_index, const char *api_name,
                            const char *content_name, const char *const *allowed,
                            size_t allowed_count);
-void item_field_write(patch_handle_t field, patch_handle_t inst, patch_type_t type, const void *value);
-void premultiply_alpha(unsigned char *buf, size_t sz);
+
 std::string resolve_item_image(const std::string &private_dir, const std::string &mod_dir, const std::string &rel);
 void require_content_registration(lua_State *L);
 const char *check_content_reference(lua_State *L, int index);
 int resolve_content_id(terraria_content_kind_t kind, const std::string &reference);
 int culture_from_lang_key(const char *key);
 std::string json_escape_str(const std::string &in);
-patch_handle_t create_texture_asset_from_png(const std::string &path, std::vector<unsigned char> &pixels,
-                                             int &w, int &h, bool &tried, const char *log_prefix);
 
 // ---- patch 内部共用 ----
 bool type_from_name(const char *name, patch_type_t *out);
@@ -169,16 +172,14 @@ void add_net(lua_State *L);
 void add_recipe(lua_State *L);
 void add_settings(lua_State *L);
 void add_item(lua_State *L);
+void add_prefix(lua_State *L);
 void add_audio(lua_State *L);
-patch_handle_t resolve_vanilla_sound(const char *name);
 
 struct BoundSound;
 using BoundSoundPtr = std::shared_ptr<BoundSound>;
+terraria_audio_t *bound_sound_source(const BoundSoundPtr &sound);
 bool is_sound_file(const std::string &name);
 BoundSoundPtr load_bound_sound(lua_State *L, const char *name);
-patch_handle_t resolve_bound_sound_field(patch_handle_t entity_type);
-void play_bound_sound(const BoundSoundPtr &sound, float x, float y);
-void play_entity_sound(const BoundSoundPtr &sound, patch_handle_t entity, patch_handle_t position);
 void add_projectile(lua_State *L);
 void add_buff(lua_State *L);
 void add_npc(lua_State *L);
@@ -190,6 +191,7 @@ void unregister_buffs(lua_mod_handle_t *handle);
 void unregister_npcs(lua_mod_handle_t *handle);
 void unregister_tiles(lua_mod_handle_t *handle);
 void shutdown_item_hooks();
+void shutdown_prefix_hooks();
 void shutdown_buff_hooks();
 void shutdown_npc_hooks();
 void shutdown_tile_hooks();

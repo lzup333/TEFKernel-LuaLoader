@@ -8,6 +8,18 @@
 
 namespace lualoader::lua_api {
 
+static int l_content_is_loaded(lua_State *L) {
+    static const char *const names[] = {"item", "projectile", "tile", "buff", "npc", "prefix", nullptr};
+    static constexpr terraria_content_kind_t kinds[] = {
+        TERRARIA_CONTENT_ITEM, TERRARIA_CONTENT_PROJECTILE, TERRARIA_CONTENT_TILE,
+        TERRARIA_CONTENT_BUFF, TERRARIA_CONTENT_NPC, TERRARIA_CONTENT_PREFIX,
+    };
+    const int kind = luaL_checkoption(L, 1, nullptr, names);
+    const char *name = check_content_reference(L, 2);
+    lua_pushboolean(L, resolve_content_id(kinds[kind], name) >= 0);
+    return 1;
+}
+
 /// Lua 发生“无保护错误”时会调用这里：记录当前 hook 槽位与 traceback，便于定位
 static int l_panic(lua_State *L) {
     static bool in_panic = false;
@@ -112,6 +124,15 @@ void register_api(lua_State *L, lua_mod_handle_t *handle) {
     lua_setfield(L, -2, "item");
 
     lua_newtable(L);
+    add_prefix(L);
+    lua_setfield(L, -2, "prefix");
+
+    lua_newtable(L);
+    lua_pushcfunction(L, l_content_is_loaded);
+    lua_setfield(L, -2, "is_loaded");
+    lua_setfield(L, -2, "content");
+
+    lua_newtable(L);
     add_audio(L);
     lua_setfield(L, -2, "audio");
 
@@ -172,6 +193,7 @@ void uninstall_all_hooks(lua_mod_handle_t *handle) {
 /// 加载器关闭时注销所有全局（跨 Mod）注册回调。
 void shutdown_global_hooks() {
     shutdown_item_hooks();
+    shutdown_prefix_hooks();
     shutdown_buff_hooks();
     shutdown_npc_hooks();
     shutdown_tile_hooks();

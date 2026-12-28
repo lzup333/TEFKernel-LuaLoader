@@ -32,6 +32,7 @@
 #define TEFKERNEL_AUDIO_MANAGER_H
 
 #include "../../tef_api.h"
+#include "../../patchlib/type.h"
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -123,6 +124,14 @@ typedef struct terraria_audio_t {
  */
 DEFINE_FUNCTION(terraria_audio_t *, terraria_audio_manager_decode,
                 const void *data, size_t size, bool looping, float volume)
+
+/* 从文件解码；返回值与 decode 相同，由 free_decoded 释放。 */
+DEFINE_FUNCTION(terraria_audio_t *, terraria_audio_manager_load_file,
+                const char *path, bool looping, float volume)
+/* 获取原版 SoundID 样式，返回句柄由调用方释放。 */
+DEFINE_FUNCTION(patch_handle_t, terraria_audio_manager_get_vanilla, const char *name)
+DEFINE_FUNCTION(bool, terraria_audio_manager_play_vanilla, const char *name,
+                int x, int y, float pitch, float volume)
 
 /* 安全停止播放、注销并释放解码音源。NULL 为空操作。 */
 DEFINE_FUNCTION(void, terraria_audio_manager_free_decoded, terraria_audio_t *audio)

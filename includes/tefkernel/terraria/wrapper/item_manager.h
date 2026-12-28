@@ -33,6 +33,7 @@
 
 #include <stdbool.h>
 
+#include "../core/item_manager.h"
 #include "../../tef_api.h"
 #include "../../patchlib/type.h"
 
@@ -111,35 +112,35 @@ typedef struct terraria_item_handle_t {
  * @return 注册结果
  * @warning 内核只会分配runtime_id以及初始化材质资源但不会管理，你需要手动实现注销逻辑
  */
-DEFINE_FUNCTION(bool, terraria_item_manager_register_item, terraria_item_handle_t* item_handle)
+
 
 /**
  * @brief 通过运行时 ID 注销物品
  * @param runtime_id 要注销的物品运行时 ID
  * @return 是否成功
  */
-DEFINE_FUNCTION(bool, terraria_item_manager_unregister_item_by_id, int runtime_id)
+
 
 /**
  * @brief 通过句柄指针注销物品（支持尚未分配 runtime_id 的物品）
  * @param item_handle 注册时传入的物品句柄
  * @return 是否成功
  */
-DEFINE_FUNCTION(bool, terraria_item_manager_unregister_item, terraria_item_handle_t* item_handle)
+
 
 /**
  * @brief 通过运行时 ID 获取物品句柄
  * @param runtime_id 物品运行时 ID
  * @return 物品句柄指针，不存在返回 NULL
  */
-DEFINE_FUNCTION(terraria_item_handle_t*, terraria_item_manager_get_item, int runtime_id)
+
 
 /**
  * @brief 获取所有自定义物品
  * @return 自定义物品数组
  * @warning 不要写或释放该数组
  */
-DEFINE_FUNCTION(tefstd_vector_t*, terraria_item_manager_get_items)
+
 
 /**
  * @brief 启动时给所有自定义物品归类"可重铸类别"（哥布林工匠可重铸）
@@ -161,6 +162,83 @@ DEFINE_FUNCTION(void, terraria_item_manager_set_prefix_class, terraria_item_hand
  * @return 新槽位索引（ArmorIDs.<X> 的 Count 之后），失败 -1
  */
 DEFINE_FUNCTION(int, terraria_item_manager_reserve_accessory_slot, const char *slot)
+
+/* 仅修改原版每帧重置的玩家属性；传 NULL 移除回调。句柄仅在回调期间有效。 */
+typedef void (*terraria_equip_effect_fn)(patch_handle_t player, patch_handle_t item);
+typedef bool (*terraria_item_consume_fn)(patch_handle_t player, patch_handle_t item);
+/* 常用使用事件；对象句柄仅在回调期间有效。 */
+typedef struct terraria_item_events_t {
+    bool (*alt_use)(patch_handle_t player, patch_handle_t item);
+    bool (*consume_ammo)(patch_handle_t player, patch_handle_t item, patch_handle_t ammo);
+    void (*modify_melee_hit)(patch_handle_t player, patch_handle_t item,
+                             patch_handle_t npc, int *damage, float *knockback);
+    void (*on_melee_hit)(patch_handle_t player, patch_handle_t item,
+                         patch_handle_t npc, int damage);
+    void (*pre_reforge)(patch_handle_t item);
+    void (*post_reforge)(patch_handle_t item);
+} terraria_item_events_t;
+DEFINE_FUNCTION(bool, terraria_item_manager_set_events,
+                terraria_item_handle_t *item, const terraria_item_events_t *events)
+/* 在原版允许合并后进一步限制同类物品堆叠。 */
+typedef bool (*terraria_item_stack_fn)(patch_handle_t destination, patch_handle_t source);
+typedef bool (*terraria_item_pickup_fn)(patch_handle_t player, patch_handle_t item);
+/* 宝藏袋打开时发放内容，由回调决定是否消耗袋子。 */
+typedef bool (*terraria_item_bag_fn)(patch_handle_t player, patch_handle_t item);
+DEFINE_FUNCTION(bool, terraria_item_manager_set_bag_callback,
+                terraria_item_handle_t *item, terraria_item_bag_fn callback)
+/* 每次显示提示时返回附加文字，空指针表示不添加。 */
+typedef const char *(*terraria_item_tooltip_fn)(patch_handle_t item);
+DEFINE_FUNCTION(bool, terraria_item_manager_set_tooltip_callback,
+                terraria_item_handle_t *item, terraria_item_tooltip_fn callback)
+DEFINE_FUNCTION(bool, terraria_item_manager_set_pickup_callback,
+                terraria_item_handle_t *item, terraria_item_pickup_fn callback)
+DEFINE_FUNCTION(bool, terraria_item_manager_set_stack_callback,
+                terraria_item_handle_t *item, terraria_item_stack_fn callback)
+DEFINE_FUNCTION(bool, terraria_item_manager_set_consume_callback,
+                terraria_item_handle_t *item, terraria_item_consume_fn callback)
+/* 每次进入物品射击流程时调用，返回 false 跳过本次射击。 */
+typedef bool (*terraria_item_shoot_fn)(patch_handle_t player, patch_handle_t item, int damage);
+DEFINE_FUNCTION(bool, terraria_item_manager_set_shoot_callback,
+                terraria_item_handle_t *item, terraria_item_shoot_fn callback)
+/* 射击参数使用世界坐标；修改后用于本次生成的弹幕。 */
+typedef struct terraria_shoot_vector {
+    float x, y;
+} terraria_shoot_vector_t;
+
+typedef struct terraria_item_shoot_stats {
+    terraria_shoot_vector_t position, velocity;
+    int type, damage;
+    float knockback;
+} terraria_item_shoot_stats_t;
+
+typedef void (*terraria_item_shoot_stats_fn)(patch_handle_t player, patch_handle_t item,
+                                            terraria_item_shoot_stats_t *stats);
+DEFINE_FUNCTION(bool, terraria_item_manager_set_shoot_stats_callback,
+                terraria_item_handle_t *item, terraria_item_shoot_stats_fn callback)
+/* 返回微光转化目标物品 ID，返回 0 时沿用原版结果。 */
+typedef int (*terraria_item_shimmer_fn)(terraria_item_handle_t *item);
+DEFINE_FUNCTION(bool, terraria_item_manager_set_shimmer,
+                terraria_item_handle_t *item, terraria_item_shimmer_fn target)
+/* 微光转化目标可填写完整物品名称或原版 ID。 */
+DEFINE_FUNCTION(bool, terraria_item_manager_set_shimmer_target,
+                terraria_item_handle_t *item, const char *name, int id)
+/* 每次玩家更新手持物品姿势时调用。句柄仅在回调期间有效。 */
+DEFINE_FUNCTION(bool, terraria_item_manager_set_hold_callback,
+                terraria_item_handle_t *item, terraria_equip_effect_fn callback)
+/* 玩家更新信息饰品时为背包中的物品调用，句柄仅在回调期间有效。 */
+DEFINE_FUNCTION(bool, terraria_item_manager_set_inventory_callback,
+                terraria_item_handle_t *item, terraria_equip_effect_fn callback)
+DEFINE_FUNCTION(bool, terraria_item_manager_set_equip_effect,
+                terraria_item_handle_t *item, terraria_equip_effect_fn effect)
+/* 按物品匹配功能栏三件套，不读取时装。三件须保持注册直到移除此规则。 */
+DEFINE_FUNCTION(bool, terraria_item_manager_set_armor_effect,
+                terraria_item_handle_t *head, terraria_item_handle_t *body,
+                terraria_item_handle_t *legs, terraria_equip_effect_fn effect)
+/* 注册效果和套装提示；内核复制 UTF-8 描述。描述为 NULL 时等同于旧接口。 */
+DEFINE_FUNCTION(bool, terraria_item_manager_set_armor_effect_with_tooltip,
+                terraria_item_handle_t *head, terraria_item_handle_t *body,
+                terraria_item_handle_t *legs, terraria_equip_effect_fn effect,
+                const char *description)
 DEFINE_FUNCTION(bool, terraria_item_manager_set_equip_flag,
                 const char *slot, int index, const char *flag, bool value)
 
@@ -170,22 +248,16 @@ DEFINE_FUNCTION(bool, terraria_item_manager_set_equip_flag,
 DEFINE_FUNCTION(bool, terraria_item_manager_set_accessory_texture,
                 const char *slot, int index, patch_handle_t asset)
 
+/* 配置外观贴图；内核负责延迟加载、托管引用和实例槽位写入。 */
+DEFINE_FUNCTION(bool, terraria_item_manager_set_equipment,
+                terraria_item_handle_t *item, const char *slot, int index,
+                const char *path, int frames)
+
 /** 撤销尚未写入贴图数组的外观资源；返回是否移除了待处理项 */
 DEFINE_FUNCTION(bool, terraria_item_manager_cancel_accessory_texture,
                 patch_handle_t asset)
 
 /** 外观槽位贴图是否已经写入 TextureAssets（未完成前不要把 Item.<slot>Slot 指过去） */
-typedef void (*terraria_equip_effect_fn)(patch_handle_t player, patch_handle_t item);
-DEFINE_FUNCTION(bool, terraria_item_manager_set_equip_effect,
-                terraria_item_handle_t *item, terraria_equip_effect_fn effect);
-DEFINE_FUNCTION(bool, terraria_item_manager_set_armor_effect,
-                terraria_item_handle_t *head, terraria_item_handle_t *body,
-                terraria_item_handle_t *legs, terraria_equip_effect_fn effect);
-DEFINE_FUNCTION(bool, terraria_item_manager_set_armor_effect_with_tooltip,
-                terraria_item_handle_t *head, terraria_item_handle_t *body,
-                terraria_item_handle_t *legs, terraria_equip_effect_fn effect,
-                const char *description);
-
 DEFINE_FUNCTION(bool, terraria_item_manager_accessory_texture_ready,
                 const char *slot, int index)
 

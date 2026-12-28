@@ -75,45 +75,6 @@ std::string json_escape_str(const std::string &in) {
     return o;
 }
 
-patch_handle_t create_texture_asset_from_png(const std::string &path, std::vector<unsigned char> &pixels,
-                                             int &w, int &h, bool &tried, const char *log_prefix) {
-    if (path.empty())
-        return PATCH_NULL;
-    if (!tried) {
-        tried = true;
-        if (!image::decode_png_file(path, pixels, w, h))
-            LOG_WARN("{} 贴图解码失败: {}", log_prefix ? log_prefix : "[lualoader]", path);
-    }
-    if (pixels.empty() || w <= 0 || h <= 0)
-        return PATCH_NULL;
-
-    const size_t uw = static_cast<size_t>(w);
-    const size_t uh = static_cast<size_t>(h);
-    const size_t sz = uw * uh * 4;
-    auto *buf = static_cast<unsigned char *>(malloc(sz));
-    if (!buf)
-        return PATCH_NULL;
-#if defined(__ANDROID__)
-    for (size_t y = 0; y < uh; ++y)
-        std::memcpy(buf + y * uw * 4, pixels.data() + (uh - 1 - y) * uw * 4, uw * 4);
-#else
-    std::memcpy(buf, pixels.data(), sz);
-#endif
-    premultiply_alpha(buf, sz);
-    const patch_handle_t tex = terraria_texture2d_create(w, h, TEXTURE_FORMAT_RGBA32, buf, sz);
-    free(buf);
-    if (!patchlib_is_valid(tex))
-        return PATCH_NULL;
-
-    const patch_handle_t tex_type = terraria_texture2d_get_class();
-    const patch_handle_t asset = terraria_asset_create(tex_type, tex);
-    if (patchlib_is_valid(tex_type))
-        patchlib_free(tex_type);
-    if (patchlib_is_valid(tex))
-        patchlib_free(tex);
-    return asset;
-}
-
 // ========================================================================
 // mod.tile：Lua 侧注册自定义图格
 // ========================================================================
@@ -124,15 +85,7 @@ struct LuaTileEntry {
     lua_State *L = nullptr;
     std::string name;
     std::string texture_path;
-    std::vector<unsigned char> tex_pixels;
-    int tex_w = 0;
-    int tex_h = 0;
-    bool tex_tried = false;
     std::string outline_path;
-    std::vector<unsigned char> outline_pixels;
-    int outline_w = 0;
-    int outline_h = 0;
-    bool outline_tried = false;
     std::string drop_item_name;
     std::vector<int> merge_ids;
     std::vector<std::string> merge_names;
@@ -140,14 +93,16 @@ struct LuaTileEntry {
     std::vector<std::string> adj_names;
     int on_drop_ref = LUA_NOREF;
     int on_interact_ref = LUA_NOREF;
+    int on_wire_ref = LUA_NOREF;
+    int random_update_ref = LUA_NOREF;
+    int can_place_ref = LUA_NOREF;
+    int can_kill_ref = LUA_NOREF;
     BoundSoundPtr interact_sound;
     std::map<int, std::string> lang; // culture -> map name
     bool registered = false;
 };
 
 static std::vector<LuaTileEntry *> g_lua_tiles;
-static std::map<int, std::string> g_lua_tile_lang;
-static bool g_tile_lang_hooked = false;
 
 static LuaTileEntry *tile_from_handle(terraria_tile_handle_t *h) {
     return reinterpret_cast<LuaTileEntry *>(h);
@@ -258,55 +213,16 @@ static void read_rgb_triple(lua_State *L, int tbl_idx, const char *field_name, b
     lua_pop(L, 1);
 }
 
-static void lua_tile_init_static(terraria_tile_handle_t *current) {
-    LuaTileEntry *e = tile_from_handle(current);
-    if (!e)
-        return;
-    if (!e->drop_item_name.empty()) {
-        const int item = resolve_content_id(TERRARIA_CONTENT_ITEM, e->drop_item_name);
-        if (item > 0)
-            e->tile.drop_item_id = item;
-        else
-            LOG_WARN("[mod.tile] {}: unresolved drop {}", e->name, e->drop_item_name);
-    }
-    for (const auto &name : e->merge_names) {
-        const int id = resolve_content_id(TERRARIA_CONTENT_TILE, name);
-        if (id >= 0)
-            e->merge_ids.push_back(id);
-        else
-            LOG_WARN("[mod.tile] {}: unresolved merge target {}", e->name, name);
-    }
-    e->merge_names.clear();
-    e->tile.merge_with_ids = e->merge_ids.empty() ? nullptr : e->merge_ids.data();
-    e->tile.merge_with_count = static_cast<int>(e->merge_ids.size());
-
-    if (!e->adj_names.empty()) {
-        for (const auto &tname : e->adj_names) {
-            const int tid = resolve_content_id(TERRARIA_CONTENT_TILE, tname);
-            if (tid >= 0)
-                e->adj_ids.push_back(tid);
-        }
-        e->adj_names.clear();
-        e->tile.adj_tile_ids = e->adj_ids.empty() ? nullptr : e->adj_ids.data();
-        e->tile.adj_tile_count = static_cast<int>(e->adj_ids.size());
-    }
-}
 
 static patch_handle_t lua_tile_get_texture(terraria_tile_handle_t *current) {
     LuaTileEntry *e = tile_from_handle(current);
-    if (!e)
-        return PATCH_NULL;
-    return create_texture_asset_from_png(e->texture_path, e->tex_pixels, e->tex_w, e->tex_h,
-                                         e->tex_tried, "[mod.tile]");
+    return !e || e->texture_path.empty() ? PATCH_NULL : terraria_asset_load_png(e->texture_path.c_str());
 }
 
 static patch_handle_t lua_tile_get_outline(terraria_tile_handle_t *current) {
     LuaTileEntry *e = tile_from_handle(current);
-    if (!e)
-        return PATCH_NULL;
-    return create_texture_asset_from_png(e->outline_path, e->outline_pixels,
-                                         e->outline_w, e->outline_h,
-                                         e->outline_tried, "[mod.tile.outline]");
+    if (!e) return PATCH_NULL;
+    return terraria_asset_load_png(e->outline_path.c_str());
 }
 
 static bool lua_tile_on_interact(terraria_tile_handle_t *tile, int x, int y, int player) {
@@ -325,9 +241,56 @@ static bool lua_tile_on_interact(terraria_tile_handle_t *tile, int x, int y, int
         LOG_ERROR("[mod.tile.on_interact] {}", lua_tostring(L, -1) ? lua_tostring(L, -1) : "<non-string error>");
     const bool handled = ok && lua_toboolean(L, -1);
     lua_pop(L, 1);
-    if (handled)
-        play_bound_sound(e->interact_sound, x * 16.0f + 8.0f, y * 16.0f + 8.0f);
     return handled;
+}
+
+static void lua_tile_on_wire(terraria_tile_handle_t *tile, int x, int y) {
+    LuaTileEntry *entry = tile_from_handle(tile);
+    if (!entry || entry->on_wire_ref == LUA_NOREF || !call_ctx_alive(entry->L, entry->owner))
+        return;
+    lua_State *L = entry->L;
+    lualoader::StateLock lock(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, entry->on_wire_ref);
+    lua_pushinteger(L, x);
+    lua_pushinteger(L, y);
+    pcall_log(L, 2, 0, "mod.tile.on_wire");
+}
+
+static bool call_tile_rule(terraria_tile_handle_t *tile, int x, int y,
+                           int LuaTileEntry::*ref, const char *name) {
+    LuaTileEntry *entry = tile_from_handle(tile);
+    if (!call_ctx_alive(entry->L, entry->owner))
+        return true;
+    lua_State *L = entry->L;
+    lualoader::StateLock lock(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, entry->*ref);
+    lua_pushinteger(L, x);
+    lua_pushinteger(L, y);
+    if (pcall_log(L, 2, 1, name) != LUA_OK)
+        return false;
+    const bool allowed = !lua_isboolean(L, -1) || lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    return allowed;
+}
+
+static bool lua_tile_can_place(terraria_tile_handle_t *tile, int x, int y) {
+    return call_tile_rule(tile, x, y, &LuaTileEntry::can_place_ref, "mod.tile.can_place");
+}
+
+static bool lua_tile_can_kill(terraria_tile_handle_t *tile, int x, int y) {
+    return call_tile_rule(tile, x, y, &LuaTileEntry::can_kill_ref, "mod.tile.can_kill");
+}
+
+static void lua_tile_random_update(terraria_tile_handle_t *tile, int x, int y) {
+    LuaTileEntry *entry = tile_from_handle(tile);
+    if (!entry || entry->random_update_ref == LUA_NOREF || !call_ctx_alive(entry->L, entry->owner))
+        return;
+    lua_State *L = entry->L;
+    lualoader::StateLock lock(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, entry->random_update_ref);
+    lua_pushinteger(L, x);
+    lua_pushinteger(L, y);
+    pcall_log(L, 2, 0, "mod.tile.random_update");
 }
 
 static bool lua_tile_get_drop(terraria_tile_handle_t *current, int x, int y,
@@ -376,67 +339,15 @@ static bool lua_tile_get_drop(terraria_tile_handle_t *current, int x, int y,
     return handled;
 }
 
-static void rebuild_tile_language_cache() {
-    g_lua_tile_lang.clear();
-    using EntryList = std::vector<std::pair<std::string, std::string>>;
-    for (int c = 1; c <= 12; ++c) {
-        std::map<std::string, EntryList> names;
-        for (LuaTileEntry *e : g_lua_tiles) {
-            const auto it = e->lang.find(c);
-            if (it == e->lang.end() || it->second.empty())
-                continue;
-            const std::string mod = e->owner ? e->owner->mod_id : std::string("?");
-            names[mod].emplace_back(e->name, it->second);
-        }
-        if (names.empty())
-            continue;
-        std::string json = "{";
-        bool first = true;
-        for (const auto &kv : names) {
-            if (!first)
-                json += ",";
-            first = false;
-            json += "\"tile_name_";
-            json += LUALOADER_PKG_ID;
-            json += "_";
-            json += json_escape_str(kv.first);
-            json += "\":{";
-            bool f2 = true;
-            for (const auto &p : kv.second) {
-                if (!f2)
-                    json += ",";
-                f2 = false;
-                json += "\"";
-                json += json_escape_str(p.first);
-                json += "\":\"";
-                json += json_escape_str(p.second);
-                json += "\"";
-            }
-            json += "}";
-        }
-        json += "}";
-        g_lua_tile_lang[c] = std::move(json);
-    }
+static void update_tile_language(LuaTileEntry *e) {
+    const std::string category = "tile_name_" + std::string(LUALOADER_PKG_ID) + "_" + e->owner->mod_id;
+    for (const auto &l : e->lang)
+        if (!l.second.empty())
+            terraria_language_manager_set_text(e, static_cast<language_culture_t>(l.first),
+                category.c_str(), e->name.c_str(), l.second.c_str());
 }
-
-static const char *lua_tile_language(const language_culture_t culture) {
-    const auto it = g_lua_tile_lang.find(static_cast<int>(culture));
-    return it == g_lua_tile_lang.end() ? "{}" : it->second.c_str();
-}
-
-static void ensure_tile_language_hook() {
-    if (g_tile_lang_hooked)
-        return;
-    g_tile_lang_hooked = true;
-    terraria_language_manager_register_callback(lua_tile_language);
-}
-
 void shutdown_tile_hooks() {
-    if (!g_tile_lang_hooked)
-        return;
-    if (terraria_language_manager_unregister_callback)
-        terraria_language_manager_unregister_callback(lua_tile_language);
-    g_tile_lang_hooked = false;
+    for (auto *e : g_lua_tiles) terraria_language_manager_remove_texts(e);
 }
 
 static int l_tile_register(lua_State *L) {
@@ -461,10 +372,27 @@ static int l_tile_register(lua_State *L) {
         "no_fail", "no_attach", "table", "lava_death", "water_death", "shine",
         "spelunker", "bouncy", "blend_all", "lava_immune_object", "dust_type",
         "hit_sound", "drop", "drop_stack", "on_drop", "merge_with", "adj_tiles",
-        "light", "map_color", "language", "on_interact", "interact_sound", "container", "container_slots",
+        "light", "map_color", "language", "on_interact", "on_wire", "random_update", "animation", "can_place", "can_kill", "interact_sound", "container", "container_slots",
     };
     validate_content_keys(L, 1, "mod.tile.register", tile_name.c_str(), allowed,
                           sizeof(allowed) / sizeof(allowed[0]));
+
+    bool interaction = false;
+    int frames = 0, frame_height = 0, ticks = 0;
+    lua_getfield(L, 1, "animation");
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TTABLE);
+        lua_getfield(L, -1, "trigger");
+        static const char *const triggers[] = {"loop", "interact", nullptr};
+        interaction = luaL_checkoption(L, -1, "loop", triggers) == 1;
+        lua_pop(L, 1);
+        frames = read_table_int_opt(L, -1, "frames", 0);
+        frame_height = read_table_int_opt(L, -1, "frame_height", 0);
+        ticks = read_table_int_opt(L, -1, "ticks_per_frame", 0);
+        if (frames < 2 || frame_height <= 0 || ticks <= 0)
+            return luaL_error(L, "Invalid tile animation");
+    }
+    lua_pop(L, 1);
 
     auto *e = new LuaTileEntry();
     std::memset(&e->tile, 0, sizeof(e->tile));
@@ -604,8 +532,6 @@ static int l_tile_register(lua_State *L) {
         }
     }
     lua_pop(L, 1);
-    e->tile.adj_tile_ids = e->adj_ids.empty() ? nullptr : e->adj_ids.data();
-    e->tile.adj_tile_count = static_cast<int>(e->adj_ids.size());
 
     bool has_light = false;
     double lr = 0.0, lg = 0.0, lb = 0.0;
@@ -667,7 +593,6 @@ static int l_tile_register(lua_State *L) {
     e->tile.parent_id = handle->mod_id.c_str();
     e->tile.internal_name = e->name.c_str();
     e->tile.runtime_id = -1;
-    e->tile.tile_ops.init_static = lua_tile_init_static;
     e->tile.tile_ops.get_texture = lua_tile_get_texture;
     e->tile.tile_ops.get_drop = (e->on_drop_ref != LUA_NOREF) ? lua_tile_get_drop : nullptr;
     e->tile.tile_ops.get_light = nullptr;
@@ -694,6 +619,28 @@ static int l_tile_register(lua_State *L) {
     }
     lua_pop(L, 1);
 
+    lua_getfield(L, 1, "on_wire");
+    if (lua_isfunction(L, -1))
+        e->on_wire_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+        lua_pop(L, 1);
+    lua_getfield(L, 1, "random_update");
+    if (lua_isfunction(L, -1))
+        e->random_update_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+        lua_pop(L, 1);
+
+    lua_getfield(L, 1, "can_place");
+    if (lua_isfunction(L, -1))
+        e->can_place_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+        lua_pop(L, 1);
+    lua_getfield(L, 1, "can_kill");
+    if (lua_isfunction(L, -1))
+        e->can_kill_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+        lua_pop(L, 1);
+
     bool registered = false;
     if (!has_outline) {
         registered = terraria_tile_manager_register_tile(&e->tile);
@@ -704,12 +651,63 @@ static int l_tile_register(lua_State *L) {
     } else {
         registered = terraria_tile_manager_register_with_outline(&e->tile, lua_tile_get_outline);
     }
+    if (registered) {
+        std::vector<const char *> merge, adjacent;
+        for (const auto &name : e->merge_names) merge.push_back(name.c_str());
+        for (const auto &name : e->adj_names) adjacent.push_back(name.c_str());
+        if (!terraria_tile_manager_set_references(&e->tile,
+                e->drop_item_name.empty() ? nullptr : e->drop_item_name.c_str(),
+                merge.data(), merge.size(), e->merge_ids.data(), e->merge_ids.size(),
+                adjacent.data(), adjacent.size(), e->adj_ids.data(), e->adj_ids.size())) {
+            terraria_tile_manager_unregister_tile(&e->tile);
+            registered = false;
+        }
+    }
+    if (registered && e->interact_sound && (!terraria_content_bind_sound ||
+        !terraria_content_bind_sound(TERRARIA_CONTENT_TILE, &e->tile, TERRARIA_SOUND_INTERACT,
+                                     bound_sound_source(e->interact_sound)))) {
+        terraria_tile_manager_unregister_tile(&e->tile);
+        registered = false;
+    }
+    if (registered && e->on_wire_ref != LUA_NOREF &&
+        (!terraria_tile_manager_set_wire_callback ||
+         !terraria_tile_manager_set_wire_callback(&e->tile, lua_tile_on_wire))) {
+        terraria_tile_manager_unregister_tile(&e->tile);
+        registered = false;
+    }
+    if (registered && e->random_update_ref != LUA_NOREF &&
+        (!terraria_tile_manager_set_random_update_callback ||
+         !terraria_tile_manager_set_random_update_callback(&e->tile, lua_tile_random_update))) {
+        terraria_tile_manager_unregister_tile(&e->tile);
+        registered = false;
+    }
+    if (registered && (e->can_place_ref != LUA_NOREF || e->can_kill_ref != LUA_NOREF) &&
+        (!terraria_tile_manager_set_rules ||
+         !terraria_tile_manager_set_rules(
+             &e->tile, e->can_place_ref == LUA_NOREF ? nullptr : lua_tile_can_place,
+             e->can_kill_ref == LUA_NOREF ? nullptr : lua_tile_can_kill))) {
+        terraria_tile_manager_unregister_tile(&e->tile);
+        registered = false;
+    }
+    auto set_animation = interaction ? terraria_tile_manager_set_interaction_animation
+                                     : terraria_tile_manager_set_animation;
+    if (registered && frames > 0 &&
+        (!set_animation || !set_animation(&e->tile, frames, frame_height, ticks))) {
+        terraria_tile_manager_unregister_tile(&e->tile);
+        registered = false;
+    }
     if (!registered) {
         LOG_ERROR("[mod.tile] {}: 注册失败", tile_name);
         if (e->on_drop_ref != LUA_NOREF)
             luaL_unref(L, LUA_REGISTRYINDEX, e->on_drop_ref);
         if (e->on_interact_ref != LUA_NOREF)
             luaL_unref(L, LUA_REGISTRYINDEX, e->on_interact_ref);
+        if (e->on_wire_ref != LUA_NOREF)
+            luaL_unref(L, LUA_REGISTRYINDEX, e->on_wire_ref);
+        if (e->random_update_ref != LUA_NOREF)
+            luaL_unref(L, LUA_REGISTRYINDEX, e->random_update_ref);
+        luaL_unref(L, LUA_REGISTRYINDEX, e->can_place_ref);
+        luaL_unref(L, LUA_REGISTRYINDEX, e->can_kill_ref);
         delete e;
         lua_pushnil(L);
         return 1;
@@ -718,10 +716,8 @@ static int l_tile_register(lua_State *L) {
     e->registered = true;
     g_lua_tiles.push_back(e);
     if (!e->lang.empty()) {
-        ensure_tile_language_hook();
-        rebuild_tile_language_cache();
+        update_tile_language(e);
     }
-    LOG_INFO("[mod.tile] 已注册 {}", tile_name);
     lua_pushboolean(L, true);
     return 1;
 }
@@ -734,24 +730,28 @@ static const luaL_Reg mod_tile_functions[] = {
 void unregister_tiles(lua_mod_handle_t *handle) {
     if (!handle)
         return;
-    bool lang_changed = false;
     for (size_t i = g_lua_tiles.size(); i-- > 0;) {
         LuaTileEntry *e = g_lua_tiles[i];
         if (e->owner != handle)
             continue;
-        if (!e->lang.empty())
-            lang_changed = true;
         if (e->registered)
             terraria_tile_manager_unregister_tile(&e->tile);
         if (handle->L && e->on_drop_ref != LUA_NOREF)
             luaL_unref(handle->L, LUA_REGISTRYINDEX, e->on_drop_ref);
         if (handle->L && e->on_interact_ref != LUA_NOREF)
             luaL_unref(handle->L, LUA_REGISTRYINDEX, e->on_interact_ref);
+        if (handle->L && e->on_wire_ref != LUA_NOREF)
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->on_wire_ref);
+        if (handle->L && e->random_update_ref != LUA_NOREF)
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->random_update_ref);
+        if (handle->L) {
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->can_place_ref);
+            luaL_unref(handle->L, LUA_REGISTRYINDEX, e->can_kill_ref);
+        }
+        terraria_language_manager_remove_texts(e);
         delete e;
         g_lua_tiles.erase(g_lua_tiles.begin() + static_cast<long>(i));
     }
-    if (lang_changed)
-        rebuild_tile_language_cache();
 }
 
 void add_tile(lua_State *L) {
