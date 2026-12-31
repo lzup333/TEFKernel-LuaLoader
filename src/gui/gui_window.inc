@@ -42,6 +42,12 @@ struct NamedWindow {
     int draw_ref = LUA_NOREF;   // draw 回调
     int layer = 1;              // 0 = HUD 下方, 1 = HUD 上方
     int order = 0;
+    struct Region { float x, y, w, h; };
+    std::vector<Region> regions;
+    bool custom = false;
+    bool passthrough = false;
+    bool accept_items = true;
+    bool suspended = false;
     bool close_button = true;   // 标题栏右侧 X
     bool destroyed = false;     // 延迟到帧末真正移除
 };
@@ -320,6 +326,8 @@ std::unordered_map<std::string, bool> g_headers;
 
 // 文本输入状态
 struct EditState {
+    // 键盘在窗口绘制后轮询，下一次绘制时把最终文本交回输入框。
+    int result{0};
     bool active{false};
     std::string owner;
     std::string buf;
@@ -453,6 +461,26 @@ void draw_folders() {
 void draw_virtual_keyboard();
 
 /// 点是否落在任一 GUI 窗口/输入框内（用于吞掉游戏输入）。
+bool named_hit(const NamedWindow &nw, float x, float y) {
+    const auto &ws = nw.ws;
+    if (!ws.visible || nw.destroyed || nw.suspended) return false;
+    if (!nw.passthrough) {
+        const float height = ws.collapsed ? title_height() : ws.h;
+        return x >= ws.x && x < ws.x + ws.w && y >= ws.y && y < ws.y + height;
+    }
+    for (const auto &r : nw.regions)
+        if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return true;
+    return false;
+}
+
+bool default_hit(const WindowState &ws, float x, float y) {
+    if (!ws.visible) return false;
+    const float size = ws.skin_icon.empty() ? title_height() : ws.icon_size;
+    const float w = ws.collapsed ? size : ws.w;
+    const float h = ws.collapsed ? size : ws.h;
+    return x >= ws.x && x < ws.x + w && y >= ws.y && y < ws.y + h;
+}
+
 bool point_in_gui(const float x, const float y) {
     if (x == -FLT_MAX || y == -FLT_MAX)
         return false;
@@ -465,23 +493,11 @@ bool point_in_gui(const float x, const float y) {
             return true;
     }
     for (const auto &kv : g_windows) {
-        const WindowState &ws = kv.second;
-        if (!ws.visible || grouped_icon(kv.first))
-            continue;
-        const bool compact = ws.collapsed;
-        const float hit_w = compact ? (ws.skin_icon.empty() ? title_height() : ws.icon_size) : ws.w;
-        const float body_h = compact ? hit_w : ws.collapsed ? title_height() : ws.h;
-        if (x >= ws.x && x <= ws.x + hit_w && y >= ws.y && y <= ws.y + body_h)
+        if (default_hit(kv.second, x, y) && !grouped_icon(kv.first) && window_live(kv.first))
             return true;
     }
     for (const auto &kv : g_named_windows) {
-        const WindowState &ws = kv.second.ws;
-        if (!ws.visible)
-            continue;
-        const float hit_w = ws.w;
-        const float body_h = ws.collapsed ? title_height() : ws.h;
-        if (x >= ws.x && x <= ws.x + hit_w && y >= ws.y && y <= ws.y + body_h)
-            return true;
+        if (named_hit(kv.second, x, y)) return true;
     }
     return false;
 }
@@ -646,10 +662,40 @@ void call_named_draw(NamedWindow &nw) {
     if (!nw.L || nw.draw_ref == LUA_NOREF || nw.handle_ref == LUA_NOREF)
         return;
     lua_State *L = nw.L;
+    StateLock lock(L);
     const int base = lua_gettop(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, nw.draw_ref);
     lua_rawgeti(L, LUA_REGISTRYINDEX, nw.handle_ref);
-    if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
+    if (nw.custom) {
+        nw.regions.clear();
+        const bool menu = read_bool(g_gfx.a_game_menu, false);
+        const bool options = read_bool(g_gfx.a_options, false);
+        nw.suspended = menu || options;
+        const bool accept = !nw.suspended && g_input_owner == nw.key;
+        lua_createtable(L, 0, 12);
+        auto number = [L](const char *name, float v) {
+            lua_pushnumber(L, v);
+            lua_setfield(L, -2, name);
+        };
+        auto flag = [L](const char *name, bool v) {
+            lua_pushboolean(L, v);
+            lua_setfield(L, -2, name);
+        };
+        number("screen_w", g_screen_w);
+        number("screen_h", g_screen_h);
+        number("mouse_x", g_mouse_x);
+        number("mouse_y", g_mouse_y);
+        flag("accept_input", accept);
+        flag("mouse_down", accept && g_mouse_down);
+        flag("mouse_pressed", accept && g_mouse_pressed);
+        flag("mouse_released", accept && g_mouse_released);
+        flag("game_menu", menu);
+        flag("options_open", options);
+        flag("inventory_open", read_bool(g_gfx.a_inventory, false));
+        flag("fancy_ui_open", read_bool(g_gfx.a_fancy, false));
+    }
+    if (lua_pcall(L, nw.custom ? 2 : 1, 0, 0) != LUA_OK) {
+        if (nw.custom) nw.suspended = true;
         const char *err = lua_tostring(L, -1);
         LOG_ERROR("[gui] window '{}' draw failed: {}", nw.id, err ? err : "?");
     }
@@ -664,86 +710,89 @@ void draw_named_window(NamedWindow &nw) {
 
     const float th = title_height();
     const float p = pad();
-    const float min_x = -ws.w * 0.5f;
-    const float max_x = std::max(min_x, g_screen_w - ws.w * 0.5f);
-    const float max_y = std::max(0.0f, g_screen_h - th);
-    ws.x = std::max(min_x, std::min(ws.x, max_x));
-    ws.y = std::max(0.0f, std::min(ws.y, max_y));
-
     g_style_window = &ws;
     g_render_owner = nw.key;
     g_active_named = &nw;
 
-    const float body_h = ws.collapsed ? th : ws.h;
-    if (!ws.skin_panel.empty()) {
-        draw_image(ws.skin_panel, ws.x, ws.y, ws.w, body_h, kWhite, 0, 0, 0, 0, ws.skin_border, ws.skin_edge);
-    } else {
-        draw_rect(ws.x - 2.0f, ws.y - 2.0f, ws.w + 4.0f, body_h + 4.0f, kBorder);
-        draw_rect(ws.x, ws.y, ws.w, body_h, kPanel);
-        draw_rect(ws.x, ws.y, ws.w, th, kTitle);
-    }
+    if (!nw.custom) {
+        const float min_x = -ws.w * 0.5f;
+        const float max_x = std::max(min_x, g_screen_w - ws.w * 0.5f);
+        const float max_y = std::max(0.0f, g_screen_h - th);
+        ws.x = std::max(min_x, std::min(ws.x, max_x));
+        ws.y = std::max(0.0f, std::min(ws.y, max_y));
 
-    // 收起/展开按钮
-    const float a = th - 8.0f * g_scale;
-    const float ax = ws.x + 4.0f * g_scale;
-    const float ay = ws.y + (th - a) * 0.5f;
-    const bool arrow_hovered = mouse_in(ax, ay, a, a);
-    if (arrow_hovered)
-        g_hover_gui = true;
-    if (widget_click((nw.key + "#collapse").c_str(), ax, ay, arrow_hovered))
-        ws.collapsed = !ws.collapsed;
-    draw_rect(ax, ay, a, a, arrow_hovered ? kBtnHover : kBtn);
-    const char *arrow = ws.collapsed ? ">" : "v";
-    draw_string(ax + (a - text_width(arrow)) * 0.5f, ay + (a - line_height()) * 0.5f, arrow, kWhite, 1.0f);
+        const float body_h = ws.collapsed ? th : ws.h;
+        if (!ws.skin_panel.empty()) {
+            draw_image(ws.skin_panel, ws.x, ws.y, ws.w, body_h, kWhite, 0, 0, 0, 0, ws.skin_border, ws.skin_edge);
+        } else {
+            draw_rect(ws.x - 2.0f, ws.y - 2.0f, ws.w + 4.0f, body_h + 4.0f, kBorder);
+            draw_rect(ws.x, ws.y, ws.w, body_h, kPanel);
+            draw_rect(ws.x, ws.y, ws.w, th, kTitle);
+        }
 
-    // 关闭按钮
-    float close_w = 0.0f;
-    if (nw.close_button) {
-        const float ca = a;
-        const float cx = ws.x + ws.w - ca - 4.0f * g_scale;
-        const float cy = ay;
-        const bool close_hovered = mouse_in(cx, cy, ca, ca);
-        if (close_hovered)
+        // 收起/展开按钮
+        const float a = th - 8.0f * g_scale;
+        const float ax = ws.x + 4.0f * g_scale;
+        const float ay = ws.y + (th - a) * 0.5f;
+        const bool arrow_hovered = mouse_in(ax, ay, a, a);
+        if (arrow_hovered)
             g_hover_gui = true;
-        if (widget_click((nw.key + "#close").c_str(), cx, cy, close_hovered))
-            ws.visible = false;
-        draw_rect(cx, cy, ca, ca, close_hovered ? kBtnHover : kBtn);
-        draw_string(cx + (ca - text_width("x")) * 0.5f, cy + (ca - line_height()) * 0.5f, "x", kWhite, 1.0f);
-        close_w = ca + 4.0f * g_scale;
-    }
+        if (widget_click((nw.key + "#collapse").c_str(), ax, ay, arrow_hovered))
+            ws.collapsed = !ws.collapsed;
+        draw_rect(ax, ay, a, a, arrow_hovered ? kBtnHover : kBtn);
+        const char *arrow = ws.collapsed ? ">" : "v";
+        draw_string(ax + (a - text_width(arrow)) * 0.5f, ay + (a - line_height()) * 0.5f, arrow, kWhite, 1.0f);
 
-    if (!ws.visible)
-        return;
+        // 关闭按钮
+        float close_w = 0.0f;
+        if (nw.close_button) {
+            const float ca = a;
+            const float cx = ws.x + ws.w - ca - 4.0f * g_scale;
+            const float cy = ay;
+            const bool close_hovered = mouse_in(cx, cy, ca, ca);
+            if (close_hovered)
+                g_hover_gui = true;
+            if (widget_click((nw.key + "#close").c_str(), cx, cy, close_hovered))
+                ws.visible = false;
+            draw_rect(cx, cy, ca, ca, close_hovered ? kBtnHover : kBtn);
+            draw_string(cx + (ca - text_width("x")) * 0.5f, cy + (ca - line_height()) * 0.5f, "x", kWhite, 1.0f);
+            close_w = ca + 4.0f * g_scale;
+        }
 
-    // 标题
-    const char *title = ws.title.empty() ? nw.id.c_str() : ws.title.c_str();
-    draw_string(ax + a + item_gap(), ws.y + (th - line_height()) * 0.5f, title, kWhite, 1.0f);
+        if (!ws.visible)
+            return;
 
-    // 标题栏拖动
-    const bool title_hovered =
-        mouse_in(ws.x, ws.y, ws.w - close_w, th) && !arrow_hovered;
-    if (title_hovered)
-        g_hover_gui = true;
-    if (title_hovered && g_mouse_pressed && g_drag_id.empty()) {
-        g_drag_id = nw.key;
-        g_drag_dx = g_mouse_x - ws.x;
-        g_drag_dy = g_mouse_y - ws.y;
-    }
-    if (!g_drag_id.empty() && g_drag_id == nw.key && g_mouse_down) {
-        ws.x = g_mouse_x - g_drag_dx;
-        ws.y = g_mouse_y - g_drag_dy;
-    }
+        // 标题
+        const char *title = ws.title.empty() ? nw.id.c_str() : ws.title.c_str();
+        draw_string(ax + a + item_gap(), ws.y + (th - line_height()) * 0.5f, title, kWhite, 1.0f);
 
-    if (ws.collapsed) {
-        ws.h = th;
-        return;
+        // 标题栏拖动
+        const bool title_hovered =
+            mouse_in(ws.x, ws.y, ws.w - close_w, th) && !arrow_hovered;
+        if (title_hovered)
+            g_hover_gui = true;
+        if (title_hovered && g_mouse_pressed && g_drag_id.empty()) {
+            g_drag_id = nw.key;
+            g_drag_dx = g_mouse_x - ws.x;
+            g_drag_dy = g_mouse_y - ws.y;
+        }
+        if (!g_drag_id.empty() && g_drag_id == nw.key && g_mouse_down) {
+            ws.x = g_mouse_x - g_drag_dx;
+            ws.y = g_mouse_y - g_drag_dy;
+        }
+
+        if (ws.collapsed) {
+            ws.h = th;
+            return;
+        }
+
     }
 
     // 内容
     Ctx ctx;
-    ctx.ox = ws.x + p;
-    ctx.oy = ws.y + th + p * 0.5f;
-    ctx.cw = ws.w - p * 2.0f;
+    ctx.ox = nw.custom ? ws.x : ws.x + p;
+    ctx.oy = nw.custom ? ws.y : ws.y + th + p * 0.5f;
+    ctx.cw = nw.custom ? ws.w : ws.w - p * 2.0f;
     g_ctx = &ctx;
     g_current_mod = nw.key;
     g_cmds.clear();
@@ -761,7 +810,7 @@ void draw_named_window(NamedWindow &nw) {
         g_cmds.clear();
 
     const float content_h = ctx.cy + ctx.prev_h;
-    ws.h = th + p + content_h + p;
+    if (!nw.custom) ws.h = th + p + content_h + p;
 }
 
 // ====================================================================
@@ -894,8 +943,10 @@ void draw_virtual_keyboard() {
             const bool hv = mouse_in(x, y, done_w, key);
             if (hv)
                 g_hover_gui = true;
-            if (widget_click("kb-done", x, y, hv))
+            if (widget_click("kb-done", x, y, hv)) {
+                g_edit.result = 1;
                 g_edit.active = false;
+            }
             draw_key_box(x, y, done_w, key, "done", hv);
         }
     }

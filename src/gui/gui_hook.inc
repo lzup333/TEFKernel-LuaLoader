@@ -34,7 +34,7 @@ bool g_carried_draw_replaying = false;
 patch_handle_t g_item_drag_local_player = nullptr;
 
 bool protect_dragged_item(patch_handle_t player, void **, const patch_method_signature_t *, void *) {
-    if (!g_dragged_item_slot || !g_item_drag_local_player || !has_carried_item())
+    if ((!g_dragged_item_slot && !g_custom_item_drag) || !g_item_drag_local_player || !has_carried_item())
         return false;
     patch_handle_t local = nullptr;
     return patchlib_method_invoke_args(g_item_drag_local_player, nullptr, &local, nullptr) &&
@@ -90,7 +90,7 @@ bool capture_cursor(void *cursor) {
     if (!adjust)
         return false;
     const Vec2 pos = adjust(*position);
-    if (g_dragged_item_slot && g_active_cursor_valid && *id == g_active_cursor_id &&
+    if ((g_dragged_item_slot || g_custom_item_drag) && g_active_cursor_valid && *id == g_active_cursor_id &&
         (g_item_drag_handed_off || (g_item_drag_picked_up && !point_in_gui(pos.x, pos.y)))) {
         g_item_drag_handed_off = true;
         // 触点离开面板后交还给原版背包，世界输入仍保持屏蔽。
@@ -309,6 +309,78 @@ void prune_named_windows() {
     }
 }
 
+// 默认窗口在两层具名窗口之后绘制。首次命中和绘制使用同一份位置与层次。
+WindowState &prepare_default_window(const std::string &id) {
+    auto &ws = g_windows[id];
+    if (ws.order == 0) ws.order = ++g_next_window_order;
+    if (!g_position_applied[id]) {
+        auto pos = g_saved_positions.find(id);
+        if (pos != g_saved_positions.end()) {
+            ws.x = pos->second.first;
+            ws.y = pos->second.second;
+        }
+        g_position_applied[id] = true;
+    }
+    const float access = ws.collapsed && !ws.skin_icon.empty() ? ws.icon_size : title_height();
+    ws.x = std::clamp(ws.x, 0.0f, std::max(0.0f, g_screen_w - access));
+    ws.y = std::clamp(ws.y, 0.0f, std::max(0.0f, g_screen_h - access));
+    return ws;
+}
+
+std::string default_owner_at(float x, float y) {
+    int top = -1;
+    std::string owner;
+    for (const auto &kv : core::lua_mod_handles) {
+        const auto *h = kv.second;
+        if (!h || h->gui_ref == LUA_NOREF) continue;
+        const auto &ws = prepare_default_window(h->mod_id);
+        if (ws.order > top && default_hit(ws, x, y) && !grouped_icon(h->mod_id)) {
+            top = ws.order;
+            owner = h->mod_id;
+        }
+    }
+    return owner;
+}
+
+// 普通手势保持捕获，携带物品时让接收窗口随触点切换。
+void route_named_pointer(int layer, bool carrying) {
+    g_input_owner.clear();
+    const bool item_drag = carrying && (g_mouse_down || g_mouse_released) &&
+        g_drag_id.empty() && g_slider_active.empty() &&
+        (g_pointer_owner.empty() || g_named_windows.count(g_pointer_owner));
+    if (item_drag || (g_pointer_owner.empty() && g_mouse_pressed)) {
+        if ((g_edit.active && !ime::supported() && !kbd::supported() &&
+             keyboard_contains(g_mouse_x, g_mouse_y, g_scale, g_screen_w, g_screen_h)) ||
+            !folder_hit(g_mouse_x, g_mouse_y).empty() ||
+            !default_owner_at(g_mouse_x, g_mouse_y).empty()) {
+            // 上层窗口在render中接管。物品移出具名窗口后不能把释放事件留给下层。
+            g_pointer_owner.clear();
+            return;
+        }
+        NamedWindow *top = nullptr;
+        for (auto &kv : g_named_windows) {
+            auto &nw = kv.second;
+            if (item_drag && !nw.accept_items) continue;
+            if (!named_hit(nw, g_mouse_x, g_mouse_y) || !mod_alive(nw.mod_id)) continue;
+            if (!top || nw.layer > top->layer || (nw.layer == top->layer && nw.order > top->order))
+                top = &nw;
+        }
+        if (top && (top->key != g_pointer_owner || g_mouse_pressed)) {
+            g_pointer_owner = top->key;
+            top->order = ++g_next_window_order;
+        } else if (!top && item_drag) {
+            g_pointer_owner.clear();
+        }
+    }
+    auto it = g_named_windows.find(g_pointer_owner);
+    if (it != g_named_windows.end() && it->second.layer == layer && it->second.ws.visible)
+        g_input_owner = g_pointer_owner;
+}
+
+void route_named_input(int layer) {
+    route_named_pointer(layer, (g_mouse_down || g_mouse_released) && has_carried_item());
+}
+
 /// 绘制某一层的具名窗口（0 = HUD 下方，1 = HUD 上方）。
 void render_named_layer(const int layer) {
     if (layer == 1)
@@ -348,31 +420,7 @@ void render_named_layer(const int layer) {
     if (!sb || !patchlib_is_valid(sb))
         return;
 
-    // 指针归属：只认本层窗口。
-    g_input_owner.clear();
-    if (!g_pointer_owner.empty()) {
-        auto it = g_named_windows.find(g_pointer_owner);
-        if (it != g_named_windows.end() && it->second.layer == layer && it->second.ws.visible)
-            g_input_owner = g_pointer_owner;
-    }
-    if (g_input_owner.empty() && g_mouse_pressed) {
-        NamedWindow *top = nullptr;
-        for (auto &kv : g_named_windows) {
-            NamedWindow &nw = kv.second;
-            if (!nw.ws.visible || nw.layer != layer || !mod_alive(nw.mod_id))
-                continue;
-            const float h = nw.ws.collapsed ? title_height() : nw.ws.h;
-            if (g_mouse_x >= nw.ws.x && g_mouse_x <= nw.ws.x + nw.ws.w && g_mouse_y >= nw.ws.y &&
-                g_mouse_y <= nw.ws.y + h && (!top || nw.order >= top->order))
-                top = &nw;
-        }
-        if (top) {
-            g_input_owner = top->key;
-            g_pointer_owner = top->key;
-            top->order = ++g_next_window_order;
-        }
-    }
-
+    route_named_input(layer);
     std::vector<NamedWindow *> list;
     for (auto &kv : g_named_windows) {
         NamedWindow &nw = kv.second;
@@ -447,31 +495,7 @@ void render_named_android_both() {
     g_sb = sb;
     sb_begin();
     for (int layer = 0; layer <= 1; ++layer) {
-        // 与本层窗口做命中归属，否则 mouse_in 会因 owner 不匹配拒绝所有控件。
-        g_input_owner.clear();
-        if (!g_pointer_owner.empty()) {
-            auto it = g_named_windows.find(g_pointer_owner);
-            if (it != g_named_windows.end() && it->second.layer == layer && it->second.ws.visible)
-                g_input_owner = g_pointer_owner;
-        }
-        if (g_input_owner.empty() && g_mouse_pressed) {
-            NamedWindow *top = nullptr;
-            for (auto &kv : g_named_windows) {
-                NamedWindow &nw = kv.second;
-                if (!nw.ws.visible || nw.layer != layer || !mod_alive(nw.mod_id))
-                    continue;
-                const float h = nw.ws.collapsed ? title_height() : nw.ws.h;
-                if (g_mouse_x >= nw.ws.x && g_mouse_x <= nw.ws.x + nw.ws.w && g_mouse_y >= nw.ws.y &&
-                    g_mouse_y <= nw.ws.y + h && (!top || nw.order >= top->order))
-                    top = &nw;
-            }
-            if (top) {
-                g_input_owner = top->key;
-                g_pointer_owner = top->key;
-                top->order = ++g_next_window_order;
-            }
-        }
-
+        route_named_input(layer);
         std::vector<NamedWindow *> list;
         for (auto &kv : g_named_windows) {
             NamedWindow &nw = kv.second;
@@ -609,18 +633,23 @@ void render() {
     if (!g_gfx.usable)
         return;
 
-    // 没有任何带 on_gui 的 Mod 时完全不介入渲染
+    // 贴图ID属于模组。纯内核画布和借用游戏批次的模组也会跨帧复用ID。
+    std::vector<std::string> image_owners;
+    image_owners.reserve(core::lua_mod_handles.size());
     bool any_gui = false;
-    for (auto &kv : core::lua_mod_handles) {
-        if (kv.second && kv.second->gui_ref != LUA_NOREF) {
-            any_gui = true;
-            break;
-        }
+    for (const auto &kv : core::lua_mod_handles) {
+        if (!kv.second) continue;
+        image_owners.push_back(kv.second->mod_id);
+        any_gui |= kv.second->gui_ref != LUA_NOREF;
     }
+    images::prune(image_owners);
+    for (const auto &id : g_image_release_queue)
+        images::release(id);
+    g_image_release_queue.clear();
+
     if (!any_gui) {
         if (!any_named_window()) {
             clear_text_cache();
-            images::clear();
             g_windows.clear();
             g_headers.clear();
             g_edit = EditState{};
@@ -641,7 +670,7 @@ void render() {
 #endif
             return;
         }
-        // 只有具名窗口：继续走清理/图片修剪，但不画 legacy 窗口。
+        // 只有具名窗口时仍需清理窗口状态。
     }
 
     // 启动画面（showSplash）阶段贴图/字体尚未就绪，此时绘制会导致
@@ -687,7 +716,6 @@ void render() {
     for (const auto &kv : g_named_windows)
         if (mod_alive(kv.second.mod_id))
             prefixes.push_back(kv.second.key + "#");
-    images::prune(owners);
     auto owner_alive = [&prefixes](const std::string &key) {
         for (const auto &p : prefixes)
             if (key.rfind(p, 0) == 0)
@@ -730,9 +758,6 @@ void render() {
         } else
             ++it;
     }
-    for (const auto &id : g_image_release_queue)
-        images::release(id);
-    g_image_release_queue.clear();
     ensure_input_frame();
 
     patch_handle_t sb = read_static_object(g_gfx.f_sprite_batch);
@@ -756,12 +781,7 @@ void render() {
     std::vector<lua_mod_handle_t *> windows;
     for (auto &kv : core::lua_mod_handles)
         if (kv.second && kv.second->gui_ref != LUA_NOREF) {
-            auto &ws = g_windows[kv.second->mod_id];
-            if (ws.order == 0)
-                ws.order = ++g_next_window_order;
-            const float access = ws.collapsed ? (ws.skin_icon.empty() ? title_height() : ws.icon_size) : title_height();
-            ws.x = std::max(0.0f, std::min(ws.x, std::max(0.0f, g_screen_w - access)));
-            ws.y = std::max(0.0f, std::min(ws.y, std::max(0.0f, g_screen_h - access)));
+            prepare_default_window(kv.second->mod_id);
             windows.push_back(kv.second);
         }
     if (!g_pointer_owner.empty() && g_pointer_owner != "#keyboard" &&
@@ -770,19 +790,8 @@ void render() {
         if (it == g_windows.end() || !it->second.visible)
             g_pointer_owner.clear();
     }
-    for (auto *h : windows) {
-        if (!g_position_applied[h->mod_id]) {
-            auto pos = g_saved_positions.find(h->mod_id);
-            if (pos != g_saved_positions.end()) {
-                g_windows[h->mod_id].x = pos->second.first;
-                g_windows[h->mod_id].y = pos->second.second;
-            }
-            g_position_applied[h->mod_id] = true;
-        }
-    }
     g_input_owner = g_pointer_owner;
-    if (g_named_windows.count(g_input_owner))
-        g_input_owner.clear();
+
     if (g_input_owner.empty())
         g_input_owner = folder_hit(g_mouse_x, g_mouse_y);
     if (g_mouse_pressed && g_input_owner.rfind("#folder:", 0) == 0)
@@ -793,20 +802,7 @@ void render() {
         keyboard_contains(g_mouse_x, g_mouse_y, g_scale, g_screen_w, g_screen_h))
         g_input_owner = "#keyboard";
     if (g_input_owner.empty()) {
-        int top = -1;
-        for (auto *h : windows) {
-            const auto &ws = g_windows[h->mod_id];
-            if (!ws.visible || grouped_icon(h->mod_id))
-                continue;
-            const bool compact = ws.collapsed;
-            const float w = compact ? (ws.skin_icon.empty() ? title_height() : ws.icon_size) : ws.w;
-            const float height = compact ? w : ws.collapsed ? title_height() : ws.h;
-            if (g_mouse_x >= ws.x && g_mouse_x <= ws.x + w && g_mouse_y >= ws.y && g_mouse_y <= ws.y + height &&
-                ws.order >= top) {
-                top = ws.order;
-                g_input_owner = h->mod_id;
-            }
-        }
+        g_input_owner = default_owner_at(g_mouse_x, g_mouse_y);
         if (g_mouse_pressed && !g_input_owner.empty()) {
             g_pointer_owner = g_input_owner;
             g_windows[g_input_owner].order = ++g_next_window_order;
@@ -852,6 +848,7 @@ void finalize_gui_frame() {
         if (ime::supported()) {
             std::string t;
             const int st = ime::poll(t);
+            g_edit.result = st;
             if (st == 0)
                 g_edit.buf = t;
             else if (st == 1 || st == 3) {
@@ -870,9 +867,12 @@ void finalize_gui_frame() {
                 if (ev.backspace)
                     utf8_pop_back(g_edit.buf);
                 finished = ev.enter || ev.escape;
+                if (ev.escape) g_edit.result = 2;
             }
-            if (finished)
+            if (finished) {
+                if (!g_edit.result) g_edit.result = 1;
                 g_edit.active = false;
+            }
         } else {
             patch_handle_t sb = read_static_object(g_gfx.f_sprite_batch);
             if (sb && patchlib_is_valid(sb)) {
@@ -891,8 +891,11 @@ void finalize_gui_frame() {
         if (!g_edit.active)
             kbd::reset();
     }
-    if (!g_mouse_down)
+    // 只有具名窗口时render会提前返回，仍须在全部图层处理完释放事件后结束捕获。
+    if (!g_mouse_down) {
         g_active_scroll.clear();
+        g_pointer_owner.clear();
+    }
     g_click_state.finish(g_mouse_down, g_mouse_released);
     clear_mouse_edges();
 
@@ -900,6 +903,7 @@ void finalize_gui_frame() {
     if (!g_mouse_down) {
         g_active_cursor_valid = false;
         g_dragged_item_slot = nullptr;
+        g_custom_item_drag = false;
         g_item_drag_picked_up = g_item_drag_handed_off = false;
     }
     release_finished_touches();

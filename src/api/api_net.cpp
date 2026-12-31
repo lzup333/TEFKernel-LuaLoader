@@ -20,6 +20,10 @@ static int l_net_mode(lua_State *L) {
     int mode = 0;
     if (patchlib_is_valid(f_net_mode))
         patchlib_field_get_value(f_net_mode, PATCH_NULL, &mode);
+#if defined(__ANDROID__)
+    // 与内核网络分发保持一致，带本机玩家的房主也接收服务端请求。
+    if (mode == 3) mode = 2;
+#endif
     lua_pushinteger(L, mode);
     return 1;
 }
@@ -50,15 +54,36 @@ static int l_net_send(lua_State *L) {
     lua_mod_handle_t *h = get_handle(L);
     if (!h)
         return luaL_error(L, "mod handle missing");
-    const char *channel = luaL_checkstring(L, 1);
-    size_t len = 0;
+    size_t channel_len = 0, len = 0;
+    const char *channel = luaL_checklstring(L, 1, &channel_len);
     const char *payload = luaL_optlstring(L, 2, "", &len);
+    luaL_argcheck(L, channel_len > 0 && channel_len < 128 && std::strlen(channel) == channel_len, 1, "invalid channel");
+    luaL_argcheck(L, len <= TEF_NET_MESSAGE_MAX, 2, "message exceeds 2 MiB");
     terraria_net_send_mod_message(h->mod_id.c_str(), channel, payload, static_cast<int>(len));
     return 0;
 }
 
+/// mod.net.reply(player, channel, payload) -> bool
+static int l_net_reply(lua_State *L) {
+    lua_mod_handle_t *h = get_handle(L);
+    if (!h)
+        return luaL_error(L, "mod handle missing");
+    const auto player = luaL_checkinteger(L, 1);
+    size_t channel_len = 0, len = 0;
+    const char *channel = luaL_checklstring(L, 2, &channel_len);
+    const char *payload = luaL_optlstring(L, 3, "", &len);
+    luaL_argcheck(L, player >= 0 && player < 255, 1, "invalid player");
+    luaL_argcheck(L, channel_len > 0 && channel_len < 128 && std::strlen(channel) == channel_len, 2, "invalid channel");
+    luaL_argcheck(L, len <= TEF_NET_MESSAGE_MAX, 3, "message exceeds 2 MiB");
+    const bool sent = terraria_net_reply_mod_message &&
+        terraria_net_reply_mod_message(static_cast<int>(player), h->mod_id.c_str(), channel,
+                                       payload, static_cast<int>(len));
+    lua_pushboolean(L, sent);
+    return 1;
+}
+
 /// mod.net.on(channel, function(payload, player) end)
-/// 给某个频道注册处理回调，只在服务端（房主/专用服）触发。
+/// 服务端收到客户端消息时提供玩家索引，客户端收到服务端回复时提供 -1。
 /// 传 nil 作为第二个参数可移除该频道的回调。
 static int l_net_on(lua_State *L) {
     lua_mod_handle_t *h = get_handle(L);
@@ -95,6 +120,12 @@ static const luaL_Reg mod_net_functions[] = {
 
 void add_net(lua_State *L) {
     luaL_setfuncs(L, mod_net_functions, 0);
+#if defined(__ANDROID__)
+    if (terraria_net_reply_mod_message) {
+        lua_pushcfunction(L, l_net_reply);
+        lua_setfield(L, -2, "reply");
+    }
+#endif
 }
 
 } // namespace lualoader::lua_api

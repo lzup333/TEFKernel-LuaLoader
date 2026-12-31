@@ -225,8 +225,11 @@ bool register_content_defaults(terraria_content_kind_t kind, void *content,
         } else {
             continue;
         }
-        if (!ok)
+        if (!ok) {
+            LOG_ERROR("Could not register content default '{}' (category {}, field type {})",
+                      field.name, static_cast<int>(kind), static_cast<int>(field.type));
             return false;
+        }
         field.in_kernel = true;
     }
     return true;

@@ -197,6 +197,11 @@ struct Gfx {
 
     patch_handle_t m_draw_inv_bg{nullptr};        // Utils.DrawInvBG(SpriteBatch,Rectangle,Color)
     patch_handle_t m_draw_border_string{nullptr}; // Utils.DrawBorderString(...)
+    patch_handle_t t_texture{nullptr};
+#if defined(__ANDROID__)
+    patch_handle_t texture_width{}, texture_height{};
+#endif
+    patch_handle_t m_draw_texture{nullptr};
 
     Accessor a_screen_w, a_screen_h;
     Accessor a_ui_scale_matrix; // Main.UIScaleMatrix（Matrix 字段/属性）
@@ -204,9 +209,13 @@ struct Gfx {
     Accessor a_mouse_x, a_mouse_y;
     Accessor a_mouse_left, a_mouse_left_release, a_mouse_right, a_scroll_wheel;
     Accessor a_show_splash;
+    Accessor a_game_menu, a_options, a_inventory, a_fancy;
     Accessor a_carried_item;
     patch_handle_t m_item_is_air{nullptr};
 #if defined(__ANDROID__)
+    patch_handle_t t_item{nullptr};
+    patch_handle_t m_draw_item_icon{nullptr};
+    patch_handle_t f_point_clamp{nullptr};
     patch_handle_t m_setup_rendering_ui{nullptr};
     patch_handle_t m_adjust_real_screen{nullptr};
     patch_handle_t f_cm_instance{nullptr};
@@ -273,6 +282,10 @@ void resolve_gfx() {
             g_gfx.a_scroll_wheel = resolve_accessor(t_input, "ScrollWheelDelta");
         /* t_input 不能释放：桌面端 a_scroll_wheel 若解析成字段会依附 class。 */
         g_gfx.a_mouse_right = resolve_accessor(g_gfx.t_main, "mouseRight");
+        g_gfx.a_game_menu = resolve_accessor(g_gfx.t_main, "gameMenu");
+        g_gfx.a_options = resolve_accessor(g_gfx.t_main, "ingameOptionsWindow");
+        g_gfx.a_inventory = resolve_accessor(g_gfx.t_main, "playerInventory");
+        g_gfx.a_fancy = resolve_accessor(g_gfx.t_main, "inFancyUI");
         g_gfx.a_show_splash = resolve_accessor(g_gfx.t_main, "showSplash");
 #if defined(__ANDROID__)
         g_gfx.a_carried_item = resolve_accessor(g_gfx.t_main, "mouseItem");
@@ -283,7 +296,19 @@ void resolve_gfx() {
 
     const auto item_type = patchlib_type_get_type("Terraria", "Item");
     g_gfx.m_item_is_air = get_method(item_type, "get_IsAir", 0);
+#if defined(__ANDROID__)
+    g_gfx.t_item = item_type;
+    const auto slot_type = patchlib_type_get_type("Terraria.UI", "ItemSlot");
+    g_gfx.m_draw_item_icon = get_method(slot_type, "DrawItemIcon", 9);
+    patchlib_free(slot_type);
+    auto sampler = patchlib_type_get_type("Microsoft.Xna.Framework.Graphics", "SamplerState");
+    if (sampler) {
+        g_gfx.f_point_clamp = patchlib_type_get_field(sampler, "PointClamp");
+        patchlib_free(sampler);
+    }
+#else
     patchlib_free(item_type);
+#endif
 
     const patch_handle_t t_sb = patchlib_type_get_type("Microsoft.Xna.Framework.Graphics", "SpriteBatch");
     if (t_sb) {
@@ -300,6 +325,24 @@ void resolve_gfx() {
         }
         g_gfx.m_sb_end = get_method(t_sb, "End", 0);
         g_gfx.m_sb_begin8 = get_method(t_sb, "Begin", 8);
+        g_gfx.t_texture = patchlib_type_get_type("Microsoft.Xna.Framework.Graphics", "Texture2D");
+        auto rect = patchlib_type_get_type("Microsoft.Xna.Framework", "Rectangle");
+#if defined(__ANDROID__)
+        auto color = patchlib_type_get_type("Microsoft.Xna.Framework.Graphics", "Color");
+#else
+        auto color = patchlib_type_get_type("Microsoft.Xna.Framework", "Color");
+#endif
+#if defined(__ANDROID__)
+        if (g_gfx.t_texture) {
+            g_gfx.texture_width = patchlib_type_get_field(g_gfx.t_texture, "Width");
+            g_gfx.texture_height = patchlib_type_get_field(g_gfx.t_texture, "Height");
+        }
+#endif
+        patch_handle_t types[] = {g_gfx.t_texture, rect, color};
+        if (types[0] && rect && color)
+            g_gfx.m_draw_texture = patchlib_type_get_method_by_param_types(t_sb, "Draw", 3, types);
+        patchlib_free(rect);
+        patchlib_free(color);
 #if !defined(__ANDROID__)
         g_gfx.m_sb_begin7 = get_method(t_sb, "Begin", 7);
 #endif
@@ -367,6 +410,12 @@ void release_gfx() {
     patchlib_free(g_gfx.m_sb_end);
     patchlib_free(g_gfx.m_draw_inv_bg);
     patchlib_free(g_gfx.m_draw_border_string);
+    patchlib_free(g_gfx.m_draw_texture);
+#if defined(__ANDROID__)
+    patchlib_free(g_gfx.texture_width);
+    patchlib_free(g_gfx.texture_height);
+#endif
+    patchlib_free(g_gfx.t_texture);
     release_accessor(g_gfx.a_screen_w);
     release_accessor(g_gfx.a_screen_h);
     release_accessor(g_gfx.a_mouse_x);
@@ -375,9 +424,18 @@ void release_gfx() {
     release_accessor(g_gfx.a_mouse_left_release);
     release_accessor(g_gfx.a_mouse_right);
     release_accessor(g_gfx.a_scroll_wheel);
+    release_accessor(g_gfx.a_game_menu);
+    release_accessor(g_gfx.a_options);
+    release_accessor(g_gfx.a_inventory);
+    release_accessor(g_gfx.a_fancy);
     release_accessor(g_gfx.a_show_splash);
     release_accessor(g_gfx.a_carried_item);
     patchlib_free(g_gfx.m_item_is_air);
+#if defined(__ANDROID__)
+    patchlib_free(g_gfx.t_item);
+    patchlib_free(g_gfx.m_draw_item_icon);
+    patchlib_free(g_gfx.f_point_clamp);
+#endif
 #if defined(__ANDROID__)
     patchlib_free(g_gfx.m_setup_rendering_ui);
     patchlib_free(g_gfx.m_adjust_real_screen);
@@ -405,7 +463,7 @@ void release_gfx() {
 // std::terminate/abort。放到 Lua 之外执行即可规避。
 // --------------------------------------------------------------------
 struct DrawCmd {
-    enum Kind { RECT, TEXT, IMAGE, ITEM_SLOT } kind;
+    enum Kind { RECT, TEXT, IMAGE, ITEM_SLOT, SOLID, TEXTURE, ITEM_ICON, LAYER } kind;
 
     float x, y, w, h; // RECT 用 w/h；TEXT 用 scale
     Color col;
@@ -416,20 +474,24 @@ struct DrawCmd {
     Viewport clip;
     terraria_item_slot_t *item_slot = nullptr;
     bool allow_interact = true;
+    std::shared_ptr<void> resource;
+    float rotation = 0;
+    int flip = 0;
 };
 
 std::unordered_map<std::string, terraria_item_slot_t *> g_item_slots;
 extern bool g_mouse_down;
 extern bool g_mouse_pressed;
 extern bool g_mouse_right_down;
+bool has_carried_item();
 #if defined(__ANDROID__)
 extern bool g_mouse_released;
 extern float g_mouse_x, g_mouse_y;
 bool g_item_slot_release_used = false;
-bool has_carried_item();
 terraria_item_slot_t *g_selected_item_slot = nullptr;
 terraria_item_slot_t *g_dragged_item_slot = nullptr;
 bool g_item_drag_picked_up = false;
+bool g_custom_item_drag = false;
 bool g_item_drag_handed_off = false;
 float g_item_drag_x = 0, g_item_drag_y = 0;
 
@@ -441,7 +503,7 @@ bool item_slot_drag_moved() {
 
 void destroy_item_slots(const std::string *mod_id = nullptr) {
     for (auto it = g_item_slots.begin(); it != g_item_slots.end();) {
-        if (mod_id && it->first.rfind(*mod_id + "#", 0) != 0) {
+        if (mod_id && it->first.rfind(*mod_id + "#", 0) != 0 && it->first.rfind(*mod_id + "\x1f", 0) != 0) {
             ++it;
             continue;
         }
@@ -603,20 +665,71 @@ void exec_string(const float x, const float y, const char *text, const Color &c,
 void sb_begin();
 void sb_end();
 
-/// Window backgrounds are one batch; text is a separate foreground batch.
-/// PE's Unity compatibility renderer may regroup textures in deferred mode.
-/// 提交当前帧累计的绘制命令（SpriteBatch 只需 Begin/End 一次）。
-void flush_cmds() {
+// 使用游戏已有的Texture2D，和PNG命令一样在Lua返回后才进入托管绘制。
+void exec_texture(const DrawCmd &cmd) {
+    if (!g_sb || !cmd.resource || !g_gfx.m_draw_texture)
+        return;
+    Recti dest{static_cast<int>(cmd.x), static_cast<int>(cmd.y),
+               static_cast<int>(std::ceil(cmd.w)), static_cast<int>(std::ceil(cmd.h))};
+    const auto &c = cmd.col;
+    Color tint;
+    make_color(tint, (c.r * c.a + 127) / 255, (c.g * c.a + 127) / 255,
+               (c.b * c.a + 127) / 255, c.a);
+#if defined(__ANDROID__)
+    using Draw = void (*)(void *, void *, Recti, Color, const void *);
+    auto draw = reinterpret_cast<Draw>(patchlib_method_get_pointer(g_gfx.m_draw_texture));
+    if (draw)
+        draw(g_sb, cmd.resource.get(), dest, tint, g_gfx.m_draw_texture);
+#else
+    auto texture = cmd.resource.get();
+    void *args[] = {&texture, &dest, &tint};
+    patchlib_method_invoke_args(g_gfx.m_draw_texture, g_sb, nullptr, args);
+#endif
+}
+
+#if defined(__ANDROID__)
+// 仅绘制图标，动画帧、染色和发光由原版处理，不执行物品格交互。
+void exec_item_icon(const DrawCmd &cmd) {
+    if (!g_sb || !cmd.resource || !g_gfx.m_draw_item_icon) return;
+    Vec2 center{std::round(cmd.x + cmd.w / 2), std::round(cmd.y + cmd.h / 2)};
+    Color white;
+    make_color(white, 255, 255, 255, 255);
+    // PE按值传递Vector2和Color，与原版物品格绘制使用相同的调用约定。
+    using Draw = float (*)(void *, int, void *, Vec2, float, float, Color, float, bool, const void *);
+    auto draw = reinterpret_cast<Draw>(patchlib_method_get_pointer(g_gfx.m_draw_item_icon));
+    if (draw)
+        draw(cmd.resource.get(), 0, g_sb, center, cmd.scale, cmd.w / cmd.scale, white, 1.f, false,
+             g_gfx.m_draw_item_icon);
+}
+#endif
+
+// 每层先画底图再画文字，文字批次不能和下一层的底图合并。
+void flush_layer(size_t first, size_t last) {
     bool has_text = false;
-    const auto saved_clip = g_viewport;
-    for (const DrawCmd &cmd : g_cmds) {
+    for (size_t i = first; i < last; ++i) {
+        const auto &cmd = g_cmds[i];
         g_viewport = cmd.clip;
         images::set_clip(cmd.clip.enabled, cmd.clip.x, cmd.clip.y, cmd.clip.w, cmd.clip.h);
         if (cmd.kind == DrawCmd::RECT) {
             exec_rect(cmd.x, cmd.y, cmd.w, cmd.h, cmd.col);
+        } else if (cmd.kind == DrawCmd::SOLID) {
+            images::solid(g_sb, cmd.x, cmd.y, cmd.w, cmd.h, &cmd.col);
+        } else if (cmd.kind == DrawCmd::TEXTURE) {
+#if defined(__ANDROID__)
+            if (cmd.sw > 0 && g_sb && cmd.resource) {
+                images::draw_region(g_sb, cmd.resource.get(), cmd.x, cmd.y, cmd.w, cmd.h, &cmd.col,
+                                    cmd.sx, cmd.sy, cmd.sw, cmd.sh, cmd.rotation, cmd.flip);
+                continue;
+            }
+#endif
+            exec_texture(cmd);
+#if defined(__ANDROID__)
+        } else if (cmd.kind == DrawCmd::ITEM_ICON) {
+            exec_item_icon(cmd);
+#endif
         } else if (cmd.kind == DrawCmd::IMAGE) {
             images::draw(g_sb, cmd.text, cmd.x, cmd.y, cmd.w, cmd.h, &cmd.col, cmd.sx, cmd.sy, cmd.sw, cmd.sh,
-                         cmd.border, cmd.edge);
+                         cmd.border, cmd.edge, cmd.rotation, cmd.flip);
         } else if (cmd.kind == DrawCmd::ITEM_SLOT) {
             if (cmd.item_slot &&
                 cmd.clip.intersects(cmd.x, cmd.y, cmd.w, cmd.h)) {
@@ -672,13 +785,28 @@ void flush_cmds() {
     if (has_text) {
         sb_end();
         sb_begin();
-        for (const DrawCmd &cmd : g_cmds) {
+        for (size_t i = first; i < last; ++i) {
+            const auto &cmd = g_cmds[i];
             if (cmd.kind == DrawCmd::TEXT) {
                 g_viewport = cmd.clip;
                 if (text_in_clip(cmd.x, cmd.y, cmd.text.c_str(), cmd.scale))
                     exec_string(cmd.x, cmd.y, cmd.text.c_str(), cmd.col, cmd.scale);
             }
         }
+    }
+}
+
+void flush_cmds() {
+    const auto saved_clip = g_viewport;
+    size_t first = 0;
+    for (size_t i = 0; i <= g_cmds.size(); ++i) {
+        if (i < g_cmds.size() && g_cmds[i].kind != DrawCmd::LAYER) continue;
+        if (i > first) {
+            flush_layer(first, i);
+            sb_end();
+            sb_begin();
+        }
+        first = i + 1;
     }
     g_cmds.clear();
     g_viewport = saved_clip;
@@ -715,7 +843,7 @@ void draw_string(const float x, const float y, const char *text, const Color &c,
 
 /// 立即绘制图片（内部走命令队列）。
 void draw_image(const std::string &id, float x, float y, float w, float h, const Color &color, int sx = 0, int sy = 0,
-                int sw = 0, int sh = 0, int border = 0, float edge = 0) {
+                int sw = 0, int sh = 0, int border = 0, float edge = 0, float rotation = 0, int flip = 0) {
     if (id.empty() || w <= 0 || h <= 0 || !g_viewport.intersects(x, y, w, h))
         return;
     if (g_recording) {
@@ -726,10 +854,12 @@ void draw_image(const std::string &id, float x, float y, float w, float h, const
         cmd.sh = sh;
         cmd.border = border;
         cmd.edge = edge;
+        cmd.rotation = rotation;
+        cmd.flip = flip;
         cmd.clip = g_viewport;
         g_cmds.push_back(cmd);
     } else
-        images::draw(g_sb, id, x, y, w, h, &color, sx, sy, sw, sh, border, edge);
+        images::draw(g_sb, id, x, y, w, h, &color, sx, sy, sw, sh, border, edge, rotation, flip);
 }
 
 /// 开始 SpriteBatch（使用单位矩阵，避免受游戏相机/缩放影响）。
@@ -789,7 +919,8 @@ void sb_begin() {
         auto fn = reinterpret_cast<FnBegin8>(patchlib_method_get_pointer(g_gfx.m_sb_begin8));
         if (fn) {
             // 保留窗口底图与物品格的提交顺序，防止纹理分组把格子插到窗口后面。
-            fn(g_sb, 0, nullptr, nullptr, nullptr, nullptr, nullptr, &ident, false);
+            auto sampler = read_static_object(g_gfx.f_point_clamp);
+            fn(g_sb, 0, nullptr, sampler, nullptr, nullptr, nullptr, &ident, false);
             return;
         }
     }
@@ -949,7 +1080,7 @@ void update_input() {
                 const bool is_down = (*down_ptr != 0);
                 const Vec2 ui_pos = fn_adjust(*pos_ptr);
                 const bool in_gui = point_in_gui(ui_pos.x, ui_pos.y);
-                const bool slot_drag = g_dragged_item_slot && g_active_cursor_valid;
+                const bool slot_drag = (g_dragged_item_slot || g_custom_item_drag) && g_active_cursor_valid;
 
                 if (is_down) {
                     if (slot_drag || in_gui || cursor_captured(c) || (!g_drag_id.empty() && g_prev_mouse_down) ||

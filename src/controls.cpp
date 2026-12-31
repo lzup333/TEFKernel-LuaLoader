@@ -223,10 +223,11 @@ int add(lua_State *L) {
 
     // name：1-128 字节（UTF-8 直接按字节限制）。
     lua_getfield(L, 1, "name");
-    std::string name = luaL_checkstring(L, -1);
+    std::string name;
+    const bool valid_name = lua_api::read_ui_label(L, -1, name, 128);
     lua_pop(L, 1);
-    if (name.empty() || name.size() > 128)
-        return luaL_error(L, "control name must be 1-128 UTF-8 bytes");
+    if (!valid_name)
+        return luaL_error(L, "control name must be 1-128 UTF-8 bytes or a language table with en");
 
     // icon：可选，相对路径，长度 <= 512，不允许内嵌 NUL。
     lua_getfield(L, 1, "icon");

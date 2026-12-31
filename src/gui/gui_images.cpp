@@ -51,7 +51,7 @@ struct Entry {
     std::string path, root, error;
     int w = 0, h = 0;
     void *tex = nullptr;
-    bool attempted = false, reported = false;
+    bool attempted = false, reported = false, smooth = false;
     uint64_t last_use = 0;
     size_t resident = 0;
 #if defined(__ANDROID__)
@@ -188,6 +188,72 @@ void resolve() {
              terraria_texture2d_create != nullptr);
 }
 
+#if defined(__ANDROID__)
+// 和字体包一样，先上传第0层，再由Unity生成缩略层。普通像素图仍使用内核默认设置。
+static size_t texture_size(int w, int h, bool smooth) {
+    size_t bytes = 0;
+    for (;;) {
+        bytes += static_cast<size_t>(w) * h * 4;
+        if (!smooth || (w == 1 && h == 1)) return bytes;
+        w = std::max(1, w / 2);
+        h = std::max(1, h / 2);
+    }
+}
+
+static void *upload_android(Entry &e, unsigned char *pixels, size_t count) {
+    const auto ut = patchlib_type_get_type("UnityEngine", "Texture2D");
+    const auto xt = patchlib_type_get_type("Microsoft.Xna.Framework.Graphics", "Texture2D");
+    const auto texture_base = patchlib_type_get_type("UnityEngine", "Texture");
+    const auto m_ctor = ut ? patchlib_type_get_method_by_param_count(ut, ".ctor", 4) : nullptr;
+    const auto m_filter =
+        texture_base ? patchlib_type_get_method_by_param_count(texture_base, "set_filterMode", 1) : nullptr;
+    const auto m_wrap =
+        texture_base ? patchlib_type_get_method_by_param_count(texture_base, "set_wrapMode", 1) : nullptr;
+    const auto m_data = ut ? patchlib_type_get_method_by_param_count(ut, "GetWritableImageData", 1) : nullptr;
+    const auto m_size = ut ? patchlib_type_get_method_by_param_count(ut, "GetRawImageDataSize", 0) : nullptr;
+    const auto m_apply = ut ? patchlib_type_get_method_by_param_count(ut, "Apply", 0) : nullptr;
+    const auto m_xctor = xt ? patchlib_type_get_method_by_param_types(xt, ".ctor", 1, &ut) : nullptr;
+    const bool upload_ready =
+        ut && xt && texture_base && m_ctor && m_filter && m_wrap && m_data && m_size && m_apply && m_xctor;
+    auto upload = [&]() -> void * {
+        if (!upload_ready) return nullptr;
+        if (!e.smooth) return terraria_texture2d_create(e.w, e.h, TEXTURE_FORMAT_RGBA32, pixels, count);
+        for (auto method : {m_ctor, m_filter, m_wrap, m_data, m_size, m_apply, m_xctor})
+            if (!patchlib_method_get_pointer(method)) return nullptr;
+        auto unity = patchlib_type_new_instance(ut);
+        auto xna = patchlib_type_new_instance(xt);
+        if (!unity || !xna) return nullptr;
+        using Create = void (*)(void *, int, int, int, bool);
+        using Set = void (*)(void *, int);
+        using Data = void *(*)(void *, int);
+        using Size = uint64_t (*)(void *);
+        using Apply = void (*)(void *);
+        using Wrap = void (*)(void *, void *);
+        reinterpret_cast<Create>(patchlib_method_get_pointer(m_ctor))(unity, e.w, e.h, TEXTURE_FORMAT_RGBA32, true);
+        reinterpret_cast<Set>(patchlib_method_get_pointer(m_filter))(unity, 1);
+        reinterpret_cast<Set>(patchlib_method_get_pointer(m_wrap))(unity, 1);
+        auto data = reinterpret_cast<Data>(patchlib_method_get_pointer(m_data))(unity, 0);
+        if (!data || reinterpret_cast<Size>(patchlib_method_get_pointer(m_size))(unity) < count) return nullptr;
+        std::memcpy(data, pixels, count);
+        reinterpret_cast<Apply>(patchlib_method_get_pointer(m_apply))(unity);
+        reinterpret_cast<Wrap>(patchlib_method_get_pointer(m_xctor))(xna, unity);
+        return xna;
+    };
+    auto result = upload();
+    patchlib_free(m_ctor);
+    patchlib_free(m_filter);
+    patchlib_free(m_wrap);
+    patchlib_free(m_data);
+    patchlib_free(m_size);
+    patchlib_free(m_apply);
+    patchlib_free(m_xctor);
+    patchlib_free(ut);
+    patchlib_free(xt);
+    patchlib_free(texture_base);
+    return result;
+}
+#endif
+
 /// 懒加载单张图片：检查 API、读 PNG、预算控制、创建 GPU 纹理。
 /// 成功返回 true；失败会填 e.error，调用方负责记录一次日志（reported）。
 bool load(Entry &e) {
@@ -207,34 +273,6 @@ bool load(Entry &e) {
 #if defined(__ANDROID__)
     if (!pin || !unpin) {
         e.error = "IL2CPP GC retention unavailable";
-        return false;
-    }
-    const auto ut = patchlib_type_get_type("UnityEngine", "Texture2D");
-    const auto xt = patchlib_type_get_type("Microsoft.Xna.Framework.Graphics", "Texture2D");
-    const auto texture_base = patchlib_type_get_type("UnityEngine", "Texture");
-    const auto m_ctor = ut ? patchlib_type_get_method_by_param_count(ut, ".ctor", 4) : nullptr;
-    const auto m_filter =
-        texture_base ? patchlib_type_get_method_by_param_count(texture_base, "set_filterMode", 1) : nullptr;
-    const auto m_wrap =
-        texture_base ? patchlib_type_get_method_by_param_count(texture_base, "set_wrapMode", 1) : nullptr;
-    const auto m_data = ut ? patchlib_type_get_method_by_param_count(ut, "GetWritableImageData", 1) : nullptr;
-    const auto m_size = ut ? patchlib_type_get_method_by_param_count(ut, "GetRawImageDataSize", 0) : nullptr;
-    const auto m_apply = ut ? patchlib_type_get_method_by_param_count(ut, "Apply", 0) : nullptr;
-    const auto m_xctor = xt ? patchlib_type_get_method_by_param_types(xt, ".ctor", 1, &ut) : nullptr;
-    const bool upload_ready =
-        ut && xt && texture_base && m_ctor && m_filter && m_wrap && m_data && m_size && m_apply && m_xctor;
-    patchlib_free(m_ctor);
-    patchlib_free(m_filter);
-    patchlib_free(m_wrap);
-    patchlib_free(m_data);
-    patchlib_free(m_size);
-    patchlib_free(m_apply);
-    patchlib_free(m_xctor);
-    patchlib_free(ut);
-    patchlib_free(xt);
-    patchlib_free(texture_base);
-    if (!upload_ready) {
-        e.error = "Unity texture upload interface unavailable";
         return false;
     }
 #endif
@@ -264,6 +302,8 @@ bool load(Entry &e) {
         size_t need = static_cast<size_t>(e.w) * e.h * 4;
 #if !defined(__ANDROID__)
         need *= 2; // Base GPU texture and retained CPU RGBA.
+#else
+        need = texture_size(e.w, e.h, e.smooth);
 #endif
         if (!make_room(need, &e)) {
             e.attempted = false;
@@ -288,7 +328,11 @@ bool load(Entry &e) {
             std::swap(pixels[y * e.w * 4 + x], pixels[(e.h - y - 1) * e.w * 4 + x]);
 #endif
     try {
+#if defined(__ANDROID__)
+        e.tex = upload_android(e, pixels, count);
+#else
         e.tex = terraria_texture2d_create(e.w, e.h, TEXTURE_FORMAT_RGBA32, pixels, count);
+#endif
     } catch (...) {
         e.error = "texture upload exception";
     }
@@ -314,6 +358,8 @@ bool load(Entry &e) {
     e.resident = count;
 #if !defined(__ANDROID__)
     e.resident += count;
+#else
+    e.resident = texture_size(e.w, e.h, e.smooth);
 #endif
     texture_bytes += e.resident;
     uploaded(count);
@@ -357,10 +403,15 @@ void *crop_texture(Entry &e, int sx, int sy, int sw, int sh) {
     return t;
 }
 #endif
-void part(void *sb, Entry &e, float x, float y, float w, float h, const void *color, R source) {
+void part(void *sb, Entry &e, float x, float y, float w, float h, const void *color, R source, float rotation=0, int flip=0) {
     if (w <= 0 || h <= 0 || source.w <= 0 || source.h <= 0)
         return;
-    if (clip.enabled) {
+    if (clip.enabled && rotation != 0) {
+        // 旋转后不能按原矩形裁剪，否则旋转中心会偏移。
+        const float c = std::abs(std::cos(rotation)), s = std::abs(std::sin(rotation));
+        const float rw = w*c+h*s, rh = w*s+h*c;
+        if (!clip.covers(x+(w-rw)/2, y+(h-rh)/2, rw, rh)) return;
+    } else if (clip.enabled) {
 #if !defined(__ANDROID__)
         if (!clip.covers(x, y, w, h))
             return;
@@ -372,8 +423,9 @@ void part(void *sb, Entry &e, float x, float y, float w, float h, const void *co
         int top = static_cast<int>(std::floor((y - oy) * source.h / oh));
         int right = std::min(source.w, static_cast<int>(std::ceil((x + w - ox) * source.w / ow)));
         int bottom = std::min(source.h, static_cast<int>(std::ceil((y + h - oy) * source.h / oh)));
-        source.x += left;
-        source.y += top;
+        // 裁剪发生在屏幕空间，镜像时要从图集的相反一侧截取。
+        source.x += (flip & 1) ? source.w - right : left;
+        source.y += (flip & 2) ? source.h - bottom : top;
         source.w = right - left;
         source.h = bottom - top;
         if (source.w <= 0 || source.h <= 0)
@@ -389,8 +441,11 @@ void part(void *sb, Entry &e, float x, float y, float w, float h, const void *co
         tint[i] = static_cast<unsigned char>((tint[i] * tint[0] + 127) / 255);
     unsigned int packed;
     std::memcpy(&packed, tint, 4);
-    if (fn)
-        fn(sb, e.tex, V{x, y}, &source, packed, 0.0f, V{0, 0}, V{w / source.w, h / source.h}, 0, 0.0f);
+    if (fn) {
+        const V origin = rotation == 0 ? V{0,0} : V{source.w*0.5f,source.h*0.5f};
+        const V pos = rotation == 0 ? V{x,y} : V{x+w*0.5f,y+h*0.5f};
+        fn(sb, e.tex, pos, &source, packed, rotation, origin, V{w / source.w, h / source.h}, flip, 0.0f);
+    }
 #else
     void *tex = crop_texture(e, source.x, source.y, source.w, source.h);
     if (!tex)
@@ -415,8 +470,8 @@ void part(void *sb, Entry &e, float x, float y, float w, float h, const void *co
 
 /// 把 Mod 传入的相对 PNG 路径登记为缓存项，返回内部 id。
 /// 做 canonical + 越界检查，拒绝绝对路径、非 .png 和 ..。
-std::string request(const std::string &owner, const std::string &root, const std::string &path) {
-    const std::string id = owner + "#" + path;
+std::string request(const std::string &owner, const std::string &root, const std::string &path, bool smooth) {
+    const std::string id = owner + (smooth ? "#/smooth/" : "#") + path;
     if (cache.count(id))
         return id;
     namespace fs = std::filesystem;
@@ -442,6 +497,7 @@ std::string request(const std::string &owner, const std::string &root, const std
         if (cache.size() >= 4096)
             return {};
         Entry e;
+        e.smooth = smooth;
         e.path = full.string();
         e.root = base.string();
         cache.emplace(id, std::move(e));
@@ -459,11 +515,39 @@ std::string status(const std::string &id, int &w, int &h) {
     return !it->second.attempted ? "pending" : it->second.tex ? "ready" : "failed: " + it->second.error;
 }
 
+void *texture_for_draw(const std::string &id) {
+    auto it = cache.find(id);
+    if (it == cache.end()) return nullptr;
+    auto &entry = it->second;
+    entry.last_use = frame;
+    try {
+        if (load(entry)) return entry.tex;
+        if (entry.attempted && !entry.reported) {
+            entry.reported = true;
+            LOG_WARN("[gui-image] {}: {}", entry.path, entry.error);
+        }
+        return nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+#if defined(__ANDROID__)
+void draw_region(void *sb, void *texture, float x, float y, float w, float h, const void *color,
+                 int sx, int sy, int sw, int sh, float rotation, int flip) {
+    resolve();
+    // 游戏拥有纹理，命令持有托管引用，不加入模组图片缓存。
+    Entry borrowed;
+    borrowed.tex = texture;
+    part(sb, borrowed, x, y, w, h, color, R{sx, sy, sw, sh}, rotation, flip);
+}
+#endif
+
 /// 绘制图片。
 /// border：-2=cover，-1=contain，0=拉伸，>0=九宫格边宽；
 /// edge>0 时九宫格边角使用固定像素宽度。sx/sy/sw/sh 是源矩形（0 表示整图）。
 void draw(void *sb, const std::string &id, float x, float y, float w, float h, const void *color, int sx, int sy,
-          int sw, int sh, int border, float edge) {
+          int sw, int sh, int border, float edge, float rotation, int flip) {
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h) || !std::isfinite(edge) ||
         w <= 0 || h <= 0)
         return;
@@ -502,7 +586,7 @@ void draw(void *sb, const std::string &id, float x, float y, float w, float h, c
             return;
         }
         if (border <= 0) {
-            part(sb, e, x, y, w, h, color, R{sx, sy, sw, sh});
+            part(sb, e, x, y, w, h, color, R{sx, sy, sw, sh}, rotation, flip);
             return;
         }
         const int b = std::min(border, std::min(sw, sh) / 2);

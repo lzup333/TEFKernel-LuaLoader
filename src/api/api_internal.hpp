@@ -99,6 +99,9 @@ void push_patch_value(lua_State *L, patch_type_t type, const void *value);
 bool read_patch_value(lua_State *L, int idx, patch_type_t type, void *out);
 bool try_read_patch_value(lua_State *L, int idx, patch_type_t type, void *out);
 int pcall_log(lua_State *L, int nargs, int nresults, const char *what);
+#if defined(__ANDROID__)
+bool compute_struct_layout(patch_handle_t type, size_t *size, size_t *alignment);
+#endif
 
 // ---- 日志 / 文件（register_api 直接挂到 mod 表）----
 int l_mod_log(lua_State *L);
@@ -145,6 +148,7 @@ void require_content_registration(lua_State *L);
 const char *check_content_reference(lua_State *L, int index);
 int resolve_content_id(terraria_content_kind_t kind, const std::string &reference);
 int culture_from_lang_key(const char *key);
+bool read_ui_label(lua_State *L, int index, std::string &out, size_t max_bytes = 255);
 std::string json_escape_str(const std::string &in);
 
 // ---- patch 内部共用 ----

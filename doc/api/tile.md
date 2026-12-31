@@ -19,6 +19,8 @@ end
 可用预设：`none`、`torch`、`platform`、`chair`、`workbench`、`table`、`sapling`、`banner`、
 `closed_door`、`1x1`、`1x2`、`2x1`、`2x2`、`3x2`、`3x3`、`3x3_wall`。
 
+需要匹配非等高的贴图行时，可用 `coordinate_heights = { 16, 18 }` 为两行家具指定像素高度，间隔仍沿用图格的 2 像素默认值。列表长度应与 `object_style` 的行数一致。可用 `mod.tile.coordinate_heights_supported` 检测接口。
+
 常用设置：
 
 - `solid`、`solid_top`、`block_light`：碰撞和挡光。
@@ -71,6 +73,7 @@ end
 - `trigger = "interact"` 只播放被点击的物件。宝箱打开后停在末帧，关闭时倒放，不用写回调。
 - 普通家具省略 `container`，提供 `on_interact`。返回 `true` 时从第二帧开始播放一次，再回到首帧。再次触发会重新播放。
 - 省略 `trigger` 或填 `"loop"` 时，同种图格一起循环播放。
+- Android端LuaLoader 4.0.14.0配合TEFKernel 1.5.4支持循环动画的`start_y`（0至32767像素，默认0）。例如`animation = { frames = 10, frame_height = 54, ticks_per_frame = 12, start_y = 54 }`让原图格帧纵坐标小于54的关机区域保持静止，开机区域播放10帧。只改变绘制偏移，不写入世界。可用`mod.tile.loop_start_y_supported`检测，不与交互动画混用。
 
 交互动画只影响本地显示，不改变图格存档。
 
@@ -91,3 +94,18 @@ end
 ```
 
 坐标是信号经过的那一格。多格家具的多格分别接线时，每格都可能触发；不同颜色的电线也可能分别触发。回调在原版电线处理后执行。联机时由服务端执行，修改世界后需要按修改内容同步给客户端。
+
+### 图格绘制颜色（Android ARM64，LuaLoader 4.0.12.0起）
+
+`mod.tile.set_draw_lights(rules[, alpha])`整批替换当前Mod的普通图格绘制光色，返回是否成功。仅影响本地绘制，不改变世界光照、图格或存档。特殊绘制路径可能不经过此接口。先检查函数是否存在。
+
+```lua
+mod.tile.set_draw_lights({
+    {6, 0xFF8040},
+    {185, 0x40C0FF, 576, 882, 18},
+}, 255)
+-- 效果结束时清除本Mod规则
+mod.tile.set_draw_lights({})
+```
+
+规则依次为图格编号、RGB整数，可追加帧X最小值与最大值（含端点），再选填精确帧Y。帧坐标单位为像素。整批透明度alpha为0至255，默认255。每种图格保留最后一条规则。多个Mod匹配同一格时，最近提交的优先，清除后恢复之前的匹配。仅在状态变化时提交，卸载Mod自动清除。

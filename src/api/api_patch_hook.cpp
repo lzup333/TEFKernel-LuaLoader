@@ -23,6 +23,8 @@ struct HookSlot {
     int postfix_ref{LUA_NOREF};        ///< postfix 函数在注册表里的引用
     bool copy_handles{false};          ///< true 时把 instance/对象参数/返回值复制为 GC 托管句柄
     bool override_result{false};       ///< true 时允许 postfix 返回值覆盖原方法返回值（默认关闭，保证兼容）
+    size_t struct_result_size{0};      ///< Android 上显式读取结构体返回值的字节数
+    size_t struct_arg_sizes[32]{};     ///< Android 上显式读取按值结构体参数的字节数
     patch_hook_id_t hook_id{PATCH_HOOK_INVALID_ID}; ///< 内核返回的钩子 id
 
     /* 每个钩子用自己的 libffi closure 当跳板：closure 的 user_data 就是
@@ -66,7 +68,8 @@ static void push_hook_arg_value(lua_State *L, const patch_type_t type, const voi
 
 /// 钩子回调参数：instance、参数表 args（数组）、返回值 result
 static void push_hook_args(lua_State *L, patch_handle_t instance, void **args, const patch_method_signature_t *sig,
-                           const bool copy_handles) {
+                           const HookSlot &slot) {
+    const bool copy_handles = slot.copy_handles;
     if (!instance) {
         lua_pushnil(L);
     } else if (copy_handles) {
@@ -84,7 +87,10 @@ static void push_hook_args(lua_State *L, patch_handle_t instance, void **args, c
     lua_createtable(L, argc, 0);
     for (int i = 0; i < argc; ++i) {
         const auto type = *static_cast<patch_type_t *>(tefstd_vector_at(&sig->arg_types, i));
-        push_hook_arg_value(L, type, args[i], copy_handles);
+        if (type == PATCH_STRUCT && slot.struct_arg_sizes[i] && args[i])
+            lua_pushlstring(L, static_cast<const char *>(args[i]), slot.struct_arg_sizes[i]);
+        else
+            push_hook_arg_value(L, type, args[i], copy_handles);
         lua_rawseti(L, -2, i + 1);
     }
 }
@@ -113,7 +119,7 @@ static bool hook_prefix_dispatch(void *user, patch_handle_t instance, void **arg
     g_active_hook_phase.store(1, std::memory_order_relaxed);
     const int base = lua_gettop(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, s->prefix_ref);
-    push_hook_args(L, instance, args, sig, s->copy_handles);
+    push_hook_args(L, instance, args, sig, *s);
     // 第三个参数：当前返回值（void 方法传 nil）。
     if (result && sig && sig->return_type != PATCH_VOID) {
         push_hook_arg_value(L, sig->return_type, result, s->copy_handles);
@@ -161,8 +167,10 @@ static void hook_postfix_dispatch(void *user, patch_handle_t instance, void **ar
     g_active_hook_phase.store(2, std::memory_order_relaxed);
     const int base = lua_gettop(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, s->postfix_ref);
-    push_hook_args(L, instance, args, sig, s->copy_handles);
-    if (result && sig && sig->return_type != PATCH_VOID) {
+    push_hook_args(L, instance, args, sig, *s);
+    if (result && s->struct_result_size) {
+        lua_pushlstring(L, static_cast<const char *>(result), s->struct_result_size);
+    } else if (result && sig && sig->return_type != PATCH_VOID) {
         push_hook_arg_value(L, sig->return_type, result, s->copy_handles);
     } else {
         lua_pushnil(L);
@@ -172,7 +180,14 @@ static void hook_postfix_dispatch(void *user, patch_handle_t instance, void **ar
     if (s->override_result) {
         if (pcall_log(L, 3, 1, "postfix hook") == LUA_OK) {
             if (result && sig && sig->return_type != PATCH_VOID && !lua_isnil(L, -1)) {
-                if (!try_read_patch_value(L, -1, sig->return_type, result)) {
+                if (s->struct_result_size) {
+                    size_t size = 0;
+                    const char *bytes = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &size) : nullptr;
+                    if (bytes && size == s->struct_result_size)
+                        std::memcpy(result, bytes, size);
+                    else
+                        LOG_ERROR("[lua] postfix hook returned a struct with an invalid size or type");
+                } else if (!try_read_patch_value(L, -1, sig->return_type, result)) {
                     LOG_ERROR("[lua] postfix hook returned an invalid result; keeping original result");
                 }
             }
@@ -348,6 +363,53 @@ static int l_patch_install_hook(lua_State *L) {
     s->override_result = lua_toboolean(L, -1) != 0;
     lua_pop(L, 1);
 
+    lua_getfield(L, 2, "struct_result");
+    const bool struct_result = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    if (struct_result) {
+#if defined(__ANDROID__)
+        patch_method_signature_t sig;
+        if (s->postfix_ref != LUA_NOREF && patchlib_method_get_signature(method, &sig)) {
+            size_t alignment = 0;
+            if (sig.return_type == PATCH_STRUCT)
+                compute_struct_layout(sig.return_type_handle, &s->struct_result_size, &alignment);
+            patchlib_method_signature_free(&sig);
+        }
+#endif
+        if (!s->struct_result_size) {
+            release_slot(slot_id);
+            return luaL_error(L, "struct_result requires an Android struct return and a postfix");
+        }
+    }
+
+    lua_getfield(L, 2, "struct_args");
+    const bool struct_args = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    if (struct_args) {
+        bool supported = false;
+#if defined(__ANDROID__)
+        patch_method_signature_t sig;
+        if (patchlib_method_get_signature(method, &sig)) {
+            const size_t count = tefstd_vector_size(&sig.arg_types);
+            supported = count <= 32;
+            for (size_t i = 0; supported && i < count; ++i) {
+                const auto type = *static_cast<patch_type_t *>(tefstd_vector_at(&sig.arg_types, i));
+                if (type != PATCH_STRUCT)
+                    continue;
+                const auto *handle = static_cast<patch_handle_t *>(tefstd_vector_at(&sig.arg_type_handles, i));
+                size_t alignment = 0;
+                auto &size = s->struct_arg_sizes[i];
+                supported = handle && compute_struct_layout(*handle, &size, &alignment) && size > 0 && size <= 4096;
+            }
+            patchlib_method_signature_free(&sig);
+        }
+#endif
+        if (!supported) {
+            release_slot(slot_id);
+            return luaL_error(L, "struct_args requires Android with a known argument layout");
+        }
+    }
+
     if (s->prefix_ref == LUA_NOREF && s->postfix_ref == LUA_NOREF) {
         release_slot(slot_id);
         return luaL_error(L, "hook must define a 'prefix' and/or 'postfix' function");
@@ -414,6 +476,12 @@ void add_patch_hook(lua_State *L) {
         {nullptr, nullptr},
     };
     luaL_setfuncs(L, fns, 0);
+#if defined(__ANDROID__)
+    lua_pushboolean(L, true);
+    lua_setfield(L, -2, "struct_result_supported");
+    lua_pushboolean(L, true);
+    lua_setfield(L, -2, "struct_args_supported");
+#endif
 }
 
 } // namespace lualoader::lua_api

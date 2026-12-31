@@ -27,7 +27,7 @@ namespace fs = std::filesystem;
 
 constexpr char magic[] = {'T', 'E', 'F', 'L', 'L', '\1'};
 constexpr size_t max_file = 8 * 1024 * 1024;
-constexpr size_t max_mod = 1024 * 1024;
+constexpr size_t max_mod = 4 * 1024 * 1024;
 constexpr int max_depth = 32;
 
 struct Session {

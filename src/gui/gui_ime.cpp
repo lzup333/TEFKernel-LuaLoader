@@ -154,7 +154,7 @@ void shutdown() {
 int poll(std::string &text) {
     resolve();
     if (!patchlib_is_valid(g_kb))
-        return 1;
+        return 2;
 
     if (patchlib_is_valid(m_get_text)) {
         patch_handle_t s = PATCH_NULL;

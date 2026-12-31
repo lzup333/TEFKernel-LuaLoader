@@ -43,6 +43,18 @@ extern "C" {
 
 typedef struct terraria_item_handle_t terraria_item_handle_t;
 
+/* PE 自定义物品实例的伴生数据。读取传 NULL 查询长度，否则复制到调用方缓冲区；size 为 0 时清空。 */
+enum { TEF_ITEM_INSTANCE_DATA_MAX = 1024 * 1024 };
+DEFINE_FUNCTION(size_t, terraria_item_instance_data_limit, void)
+DEFINE_FUNCTION(bool, terraria_item_instance_data_available, void)
+DEFINE_FUNCTION(size_t, terraria_item_instance_data_read, patch_handle_t item, void *data, size_t capacity)
+DEFINE_FUNCTION(bool, terraria_item_instance_data_write, patch_handle_t item, const void *data, size_t size)
+DEFINE_FUNCTION(size_t, terraria_vanilla_item_instance_data_read, patch_handle_t item, void *data, size_t capacity)
+DEFINE_FUNCTION(bool, terraria_vanilla_item_instance_data_write, patch_handle_t item, const void *data, size_t size)
+DEFINE_FUNCTION(bool, terraria_chest_slot_copy_instance_data, patch_handle_t source, patch_handle_t destination, int slot)
+DEFINE_FUNCTION(size_t, terraria_chest_slot_read_instance_data, patch_handle_t chest, int slot, void *data, size_t capacity)
+DEFINE_FUNCTION(bool, terraria_chest_slot_write_instance_data, patch_handle_t chest, int slot, const void *data, size_t size)
+
 typedef struct terraria_item_ops_t {
     /**
      * @brief 最早初始化，用于注册回调等前置操作
@@ -188,6 +200,13 @@ DEFINE_FUNCTION(bool, terraria_item_manager_set_bag_callback,
                 terraria_item_handle_t *item, terraria_item_bag_fn callback)
 /* 每次显示提示时返回附加文字，空指针表示不添加。 */
 typedef const char *(*terraria_item_tooltip_fn)(patch_handle_t item);
+typedef void (*terraria_item_tooltip_append_fn)(void *context, const char *line);
+typedef void (*terraria_item_tooltip_provider_fn)(patch_handle_t item,
+    terraria_item_tooltip_append_fn append, void *context);
+// 提供者可为任意物品追加临时说明。传 NULL 注销。
+DEFINE_FUNCTION(bool, terraria_item_manager_set_tooltip_provider,
+    terraria_item_tooltip_provider_fn provider);
+
 DEFINE_FUNCTION(bool, terraria_item_manager_set_tooltip_callback,
                 terraria_item_handle_t *item, terraria_item_tooltip_fn callback)
 DEFINE_FUNCTION(bool, terraria_item_manager_set_pickup_callback,

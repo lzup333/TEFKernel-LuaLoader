@@ -56,7 +56,7 @@ static bool struct_field_layout(const patch_type_t t, size_t *out_sz, size_t *ou
     }
 }
 
-static bool compute_struct_layout(const patch_handle_t struct_type, size_t *out_size, size_t *out_align) {
+bool compute_struct_layout(const patch_handle_t struct_type, size_t *out_size, size_t *out_align) {
     if (!struct_type)
         return false;
     tefstd_vector_t fields;
@@ -225,6 +225,17 @@ static int l_patch_struct_arg_set(lua_State *L) {
     return 0;
 }
 
+static int l_patch_struct_arg_get(lua_State *L) {
+    auto *sa = static_cast<LuaStructArg *>(luaL_checkudata(L, 1, STRUCT_ARG_MT));
+    const lua_Integer index = luaL_checkinteger(L, 2);
+    if (index < 1 || index > sa->field_count)
+        return luaL_error(L, "bad field index");
+    const int field = static_cast<int>(index - 1);
+    const void *slot = static_cast<const char *>(sa->data) + struct_field_offset(sa, field);
+    push_patch_value(L, sa->field_types[field], slot);
+    return 1;
+}
+
 /// mod.patch.invoke_value_args(method, instance, { arg... }) -> value | false
 /// 表中元素可以是：普通值（按签名编组），或 struct_arg 对象（按值结构体）
 static int l_patch_invoke_value_args(lua_State *L) {
@@ -326,6 +337,10 @@ static int l_patch_struct_arg(lua_State *L) {
 
 static int l_patch_struct_arg_set(lua_State *L) {
     return luaL_error(L, "struct_arg_set 仅 Android 可用");
+}
+
+static int l_patch_struct_arg_get(lua_State *L) {
+    return luaL_error(L, "struct_arg_get 仅 Android 可用");
 }
 
 static int l_patch_invoke_value_args(lua_State *L) {
@@ -527,6 +542,7 @@ void add_patch_struct(lua_State *L) {
         {"field_is_reference", l_patch_field_is_reference},
         {"struct_arg", l_patch_struct_arg},
         {"struct_arg_set", l_patch_struct_arg_set},
+        {"struct_arg_get", l_patch_struct_arg_get},
         {"invoke_value_args", l_patch_invoke_value_args},
         {"field_pointer", l_patch_field_pointer},
         {"field_size", l_patch_field_size},

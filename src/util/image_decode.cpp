@@ -24,8 +24,15 @@
 #include "vendor/stb_image.h"
 
 #include <cstdio>
+#include <climits>
 
 namespace lualoader::image {
+
+bool png_dimensions(const void *data, size_t size, int &w, int &h) {
+    int channels = 0;
+    return data && size && size <= INT_MAX &&
+        stbi_info_from_memory(static_cast<const stbi_uc *>(data), static_cast<int>(size), &w, &h, &channels);
+}
 
 bool decode_png(const void *data, const size_t size, std::vector<unsigned char> &out, int &w, int &h) {
     out.clear();

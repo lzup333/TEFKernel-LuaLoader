@@ -1099,10 +1099,240 @@ static int l_item_armor_effect(lua_State *L) {
     return 1;
 }
 
+static bool instance_data_available() {
+    return terraria_item_instance_data_available && terraria_item_instance_data_read
+        && terraria_item_instance_data_write && terraria_item_instance_data_available();
+}
+
+static patch_handle_t owned_item(lua_State *L) {
+    const auto item = to_handle(L, 1);
+    const auto *entry = patchlib_is_valid(item) ? find_lua_item(item) : nullptr;
+    luaL_argcheck(L, entry && entry->owner == get_handle(L), 1, "expected an item registered by this mod");
+    return item;
+}
+
+static int l_item_instance_data_available(lua_State *L) {
+    lua_pushboolean(L, instance_data_available());
+    return 1;
+}
+
+// 新内核先查长度，旧内核仅支持一次性读取。缓冲区由Lua管理，错误跳转时也能回收。
+template<class Read>
+static int push_instance_data(lua_State *L, Read read, bool empty_string = false) {
+    const bool dynamic = terraria_item_instance_data_limit != nullptr;
+    const size_t capacity = dynamic ? read(nullptr, 0) : 8192;
+    if (capacity > TEF_ITEM_INSTANCE_DATA_MAX) return luaL_error(L, "invalid instance data length");
+    char *buffer = capacity ? static_cast<char *>(lua_newuserdatauv(L, capacity, 0)) : nullptr;
+    const size_t size = capacity ? read(buffer, capacity) : 0;
+    if (size > capacity || (dynamic && size != capacity))
+        return luaL_error(L, "instance data changed while reading");
+    if (size) lua_pushlstring(L, buffer, size);
+    else if (empty_string) lua_pushliteral(L, "");
+    else lua_pushnil(L);
+    return 1;
+}
+
+// 旧内核不支持空缓冲区查询，返回nil以区分无法查询和没有数据。
+static int l_item_instance_data_size(lua_State *L) {
+    if (!instance_data_available() || !terraria_item_instance_data_limit) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const size_t size = terraria_item_instance_data_read(owned_item(L), nullptr, 0);
+    if (size > TEF_ITEM_INSTANCE_DATA_MAX) return luaL_error(L, "invalid instance data length");
+    lua_pushinteger(L, static_cast<lua_Integer>(size));
+    return 1;
+}
+
+static int l_item_instance_data_read(lua_State *L) {
+    if (!instance_data_available()) { lua_pushnil(L); return 1; }
+    const auto item = owned_item(L);
+    return push_instance_data(L, [&](void *data, size_t capacity) {
+        return terraria_item_instance_data_read(item, data, capacity);
+    });
+}
+
+static int l_item_instance_data_write(lua_State *L) {
+    if (!instance_data_available()) { lua_pushboolean(L, false); return 1; }
+    const auto item = owned_item(L);
+    size_t size = 0;
+    const char *data = lua_isnoneornil(L, 2) ? nullptr : luaL_checklstring(L, 2, &size);
+    luaL_argcheck(L, size <= TEF_ITEM_INSTANCE_DATA_MAX, 2, "instance data exceeds 1 MiB");
+    lua_pushboolean(L, terraria_item_instance_data_write(item, data, size));
+    return 1;
+}
+
+// 通用容器按完整内容引用搬运附加数据，不依赖物品注册者所属的加载器。
+static patch_handle_t storage_item(lua_State *L) {
+    const auto item = to_handle(L, 1);
+    const auto reference = check_content_reference(L, 2);
+    const auto id = resolve_content_id(TERRARIA_CONTENT_ITEM, reference);
+    static const auto cls = patchlib_type_get_type("Terraria", "Item");
+    static const auto field = patchlib_type_get_field(cls, "type");
+    int actual = 0;
+    luaL_argcheck(L, field && patchlib_is_valid(item) && id > 0, 1, "expected a registered item");
+    patchlib_field_get_value(field, item, &actual);
+    luaL_argcheck(L, actual == id, 2, "storage item reference mismatch");
+    return item;
+}
+
+static int l_storage_item_read(lua_State *L) {
+    const auto item = storage_item(L);
+    if (!instance_data_available()) return luaL_error(L, "item instance storage unavailable");
+    return push_instance_data(L, [&](void *data, size_t capacity) {
+        return terraria_item_instance_data_read(item, data, capacity);
+    }, true);
+}
+
+static int l_storage_item_write(lua_State *L) {
+    const auto item = storage_item(L);
+    size_t size = 0;
+    const auto data = luaL_checklstring(L, 3, &size);
+    luaL_argcheck(L, size <= TEF_ITEM_INSTANCE_DATA_MAX, 3, "instance data exceeds 1 MiB");
+    lua_pushboolean(L, instance_data_available() && terraria_item_instance_data_write(item, data, size));
+    return 1;
+}
+
+static int l_vanilla_item_data_read(lua_State *L) {
+    const auto item = to_handle(L, 1);
+    if (!terraria_vanilla_item_instance_data_read || !instance_data_available() || !patchlib_is_valid(item)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    return push_instance_data(L, [&](void *data, size_t capacity) {
+        return terraria_vanilla_item_instance_data_read(item, data, capacity);
+    });
+}
+
+static int l_vanilla_item_data_write(lua_State *L) {
+    const auto item = to_handle(L, 1);
+    size_t size = 0;
+    const auto *data = lua_isnoneornil(L, 2) ? nullptr : luaL_checklstring(L, 2, &size);
+    luaL_argcheck(L, size <= TEF_ITEM_INSTANCE_DATA_MAX, 2, "instance data exceeds 1 MiB");
+    lua_pushboolean(L, terraria_vanilla_item_instance_data_write && instance_data_available()
+        && patchlib_is_valid(item) && terraria_vanilla_item_instance_data_write(item, data, size));
+    return 1;
+}
+
+static int l_vanilla_item_data_available(lua_State *L) {
+    lua_pushboolean(L, terraria_vanilla_item_instance_data_read && terraria_vanilla_item_instance_data_write
+        && instance_data_available());
+    return 1;
+}
+
+static int l_chest_slot_copy_available(lua_State *L) {
+    lua_pushboolean(L, terraria_chest_slot_copy_instance_data && instance_data_available());
+    return 1;
+}
+
+static bool chest_slot_data_available() {
+    return terraria_chest_slot_read_instance_data && terraria_chest_slot_write_instance_data
+        && instance_data_available();
+}
+
+static int l_chest_slot_data_available(lua_State *L) {
+    lua_pushboolean(L, chest_slot_data_available());
+    return 1;
+}
+
+static int l_chest_slot_read_data(lua_State *L) {
+    const auto chest = to_handle(L, 1);
+    const auto slot = luaL_checkinteger(L, 2);
+    if (!chest_slot_data_available() || !patchlib_is_valid(chest) || slot < 0 || slot > INT32_MAX) {
+        lua_pushnil(L);
+        return 1;
+    }
+    return push_instance_data(L, [&](void *data, size_t capacity) {
+        return terraria_chest_slot_read_instance_data(chest, static_cast<int>(slot), data, capacity);
+    });
+}
+
+static int l_chest_slot_write_data(lua_State *L) {
+    const auto chest = to_handle(L, 1);
+    const auto slot = luaL_checkinteger(L, 2);
+    size_t size = 0;
+    const auto *data = lua_isnoneornil(L, 3) ? nullptr : luaL_checklstring(L, 3, &size);
+    luaL_argcheck(L, size <= TEF_ITEM_INSTANCE_DATA_MAX, 3, "instance data exceeds 1 MiB");
+    lua_pushboolean(L, chest_slot_data_available() && patchlib_is_valid(chest) && slot >= 0 && slot <= INT32_MAX
+        && terraria_chest_slot_write_instance_data(chest, static_cast<int>(slot), data, size));
+    return 1;
+}
+
+static int l_chest_slot_copy_instance_data(lua_State *L) {
+    const auto source = to_handle(L, 1);
+    const auto destination = to_handle(L, 2);
+    const auto slot = luaL_checkinteger(L, 3);
+    lua_pushboolean(L, terraria_chest_slot_copy_instance_data && instance_data_available()
+        && patchlib_is_valid(source) && patchlib_is_valid(destination)
+        && slot >= 0 && slot <= INT32_MAX
+        && terraria_chest_slot_copy_instance_data(source, destination, static_cast<int>(slot)));
+    return 1;
+}
+
+struct LuaTooltipProvider {
+    lua_mod_handle_t *owner;
+    int ref;
+};
+
+static std::vector<LuaTooltipProvider> tooltip_providers;
+
+static void provide_item_tooltip(patch_handle_t item, terraria_item_tooltip_append_fn append, void *context) {
+    const size_t count = tooltip_providers.size();
+    for (size_t i = 0; i < count && i < tooltip_providers.size(); ++i) {
+        const auto provider = tooltip_providers[i];
+        lua_State *L = provider.owner->L;
+        if (!call_ctx_alive(L, provider.owner)) continue;
+        lualoader::StateLock lock(L);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, provider.ref);
+        push_handle(L, item);
+        if (pcall_log(L, 1, 1, "mod.item.add_tooltip_provider") != LUA_OK) continue;
+        if (lua_type(L, -1) == LUA_TSTRING) {
+            append(context, lua_tostring(L, -1));
+        } else if (lua_istable(L, -1)) {
+            const auto size = lua_rawlen(L, -1);
+            for (size_t line = 1; line <= size && line <= 16; ++line) {
+                lua_rawgeti(L, -1, line);
+                if (lua_type(L, -1) == LUA_TSTRING) append(context, lua_tostring(L, -1));
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+    }
+}
+
+static int l_add_tooltip_provider(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    auto *owner = get_handle(L);
+    if (!owner || !terraria_item_manager_set_tooltip_provider ||
+        !terraria_item_manager_set_tooltip_provider(provide_item_tooltip)) {
+        lua_pushboolean(L, false);
+        return 1;
+    }
+    lua_pushvalue(L, 1);
+    tooltip_providers.push_back({owner, luaL_ref(L, LUA_REGISTRYINDEX)});
+    lua_pushboolean(L, true);
+    return 1;
+}
+
 static const luaL_Reg mod_item_functions[] = {
     {"register", l_item_register},
+    {"add_tooltip_provider", l_add_tooltip_provider},
     {"equip_effect", l_item_equip_effect},
     {"armor_effect", l_item_armor_effect},
+    {"read_storage_data", l_storage_item_read},
+    {"write_storage_data", l_storage_item_write},
+    {"instance_data_available", l_item_instance_data_available},
+    {"read_instance_data", l_item_instance_data_read},
+    {"instance_data_size", l_item_instance_data_size},
+    {"write_instance_data", l_item_instance_data_write},
+    {"vanilla_instance_data_available", l_vanilla_item_data_available},
+    {"read_vanilla_instance_data", l_vanilla_item_data_read},
+    {"write_vanilla_instance_data", l_vanilla_item_data_write},
+    {"chest_slot_copy_available", l_chest_slot_copy_available},
+    {"copy_chest_slot_instance_data", l_chest_slot_copy_instance_data},
+    {"chest_slot_data_available", l_chest_slot_data_available},
+    {"read_chest_slot_instance_data", l_chest_slot_read_data},
+    {"write_chest_slot_instance_data", l_chest_slot_write_data},
     {nullptr, nullptr},
 };
 
@@ -1111,6 +1341,14 @@ static const luaL_Reg mod_item_functions[] = {
 void unregister_items(lua_mod_handle_t *handle) {
     if (!handle)
         return;
+    for (size_t i = tooltip_providers.size(); i-- > 0;) {
+        const auto provider = tooltip_providers[i];
+        if (provider.owner != handle) continue;
+        if (handle->L) luaL_unref(handle->L, LUA_REGISTRYINDEX, provider.ref);
+        tooltip_providers.erase(tooltip_providers.begin() + i);
+    }
+    if (tooltip_providers.empty() && terraria_item_manager_set_tooltip_provider)
+        terraria_item_manager_set_tooltip_provider(nullptr);
     for (size_t i = g_lua_items.size(); i-- > 0;) {
         LuaItemEntry *e = g_lua_items[i];
         if (e->owner != handle)

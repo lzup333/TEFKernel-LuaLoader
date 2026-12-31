@@ -134,3 +134,12 @@ end
 ## 装备与套装效果
 
 外观槽位、翅膀参数、功能饰品和三件套回调见 [装备、饰品与翅膀](equipment.md)。
+### 物品实例数据
+
+从4.0.21.0起，`mod.item.instance_data_size(item)`可查询当前模组物品的附加数据字节数，无数据返回`0`，内核不支持查询时返回`nil`。查询不会复制数据内容。适合逐帧检查是否携带数据，长度相同不代表内容相同，实际使用前仍需读取并校验。
+
+PE 支持 `mod.item.instance_data_available()`、`mod.item.read_instance_data(item)` 和 `mod.item.write_instance_data(item, bytes)`。只能操作当前模组注册的物品实例。数据是最多1 MiB（1048576字节）的二进制字符串，写入 `nil` 或空串可清除。普通复制会独立复制内容，重新初始化物品会清空内容。配套内核支持角色和世界伴生存档，并在普通箱子存取、整理和本地快捷堆叠的转换路径上传递实例数据。PE 联机普通箱槽更新可携带最多1 MiB的实例数据，由TEFKernel自动分片重组，需要房主和客机使用相同新版内核。
+
+### 跨模组容器
+
+从4.0.5.0开始，PE自定义容器可通过`mod.content.reference("item", id)`取得完整引用。调用`mod.item.read_storage_data(item, reference)`取得二进制附加数据，无数据返回空串。恢复时先解析引用并初始化同类型物品，再用`mod.item.write_storage_data(item, reference, bytes)`写入，成功返回true。引用不匹配会抛出错误。先检查`mod.item.instance_data_available()`，缺少对应模组或写入失败时保留原记录。附加数据按原样保存，不拆分带数据的堆叠。

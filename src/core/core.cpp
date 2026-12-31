@@ -617,10 +617,10 @@ ml_result_t lualoader::core::cleanup_ml(ml_entry_t *ml_entry) {
     return ML_SUCCESS;
 }
 
-/// 返回加载器自身的元信息（版本号需与 Info.json 保持一致）。
+/// 返回从发行清单生成的加载器版本信息。
 const ml_info_t *lualoader::core::get_info() {
     static ml_info_t info = {
-        "lzup333.lualoader", 61, "4.0.0.0", 1, 0, nullptr,
+        "lzup333.lualoader", LUALOADER_VERSION_CODE, LUALOADER_VERSION, 1, 0, nullptr,
     };
     return &info;
 }

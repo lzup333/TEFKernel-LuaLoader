@@ -4,6 +4,7 @@
 #include <vector>
 
 namespace lualoader::image {
+    bool png_dimensions(const void *data, size_t size, int &w, int &h);
 
     /// 解码内存中的 PNG 为 RGBA8（4 通道）。成功返回 true，out 大小 = w*h*4。
     bool decode_png(const void *data, size_t size,

@@ -64,7 +64,11 @@ Hook 会在 Mod 卸载时清理。需要跨回调保留对象时使用 `mod.patc
 | 数组 | `array_length`、`array_at`、`array_set`、`array_create` |
 | 容器 | `dictionary_*`、`list_*` |
 | 托管对象 | `retain`、`object_root`、`object_unroot` |
-| 结构体参数 | `struct_arg`、`invoke_value_args` |
+| 结构体参数 | `struct_arg`、`struct_arg_get`、`struct_arg_set`、`invoke_value_args` |
+
+Android 上，`install_hook` 的 `struct_result = true` 让 postfix 的第三个参数接收结构体返回值的字节串。配合 `override_result = true`，可返回同长度字节串替换结果。使用前检查 `mod.patch.struct_result_supported`，并按当前游戏版本的类型布局保留引用字段。
+
+Android 上，`install_hook` 的 `struct_args = true` 让 prefix 和 postfix 在原有 `args` 表中以字节串读取按值结构体参数，例如用 `string.unpack("<i4i4", args[1])` 读取两个 `int32` 组成的 `Point`。使用前检查 `mod.patch.struct_args_supported`。修改 Lua 参数表不会写回原生结构体。
 | 原始字段和向量 | `get_field_raw`、`set_field_raw`、`get_field_vec2`、`set_field_vec2` |
 | Android 内存访问 | `field_pointer`、`mem_read`、`mem_write`、`mem_read_values`、`mem_write_values` |
 

@@ -59,6 +59,9 @@
 #include "logger.hpp"
 #include "core.hpp"
 #include "lua_engine.hpp"
+#include "lua_state_lock.hpp"
+#include "api/api_internal.hpp"
+#include <memory>
 
 #include "tefkernel/patchlib/field.h"
 #include "tefkernel/patchlib/method.h"
@@ -86,6 +89,7 @@ namespace {
 #include "gui/gui_window.inc"
 #include "gui/gui_lua.inc"
 #include "gui/gui_hook.inc"
+#include "gui/gui_paint.inc"
 
 } // namespace
 
@@ -373,6 +377,7 @@ void register_api(lua_State *L, lua_mod_handle_t *handle) {
     }
     lua_pushinteger(L, 2);
     lua_setfield(L, -2, "image_api_version");
+    register_paint(L, handle);
     lua_setfield(L, -2, "gui");
 }
 

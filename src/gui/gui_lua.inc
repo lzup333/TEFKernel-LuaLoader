@@ -580,7 +580,7 @@ int l_gui_collapsing_header(lua_State *L) {
     return 1;
 }
 
-/// mod.gui.input_text(label, value?) -> string
+/// mod.gui.input_text(label, value?, width?, focus?, placeholder?)
 /// 编辑时接收物理键盘/系统 IME/虚拟键盘输入。
 int l_gui_input_text(lua_State *L) {
     const char *label = luaL_checkstring(L, 1);
@@ -590,18 +590,24 @@ int l_gui_input_text(lua_State *L) {
         return 1;
     }
     const std::string id = gui_mod_id(L) + "#" + label;
-    const bool editing = g_edit.active && g_edit.owner == id;
+    const bool report = lua_isboolean(L, 4);
+    const char *placeholder = luaL_optstring(L, 5, "(tap to edit)");
+    const int result = g_edit.owner == id ? g_edit.result : 0;
+    const bool focus = report && lua_toboolean(L, 4);
 
     float x, y;
-    const float w = g_ctx->cw;
+    const float w = static_cast<float>(luaL_optnumber(L, 3, g_ctx->cw));
+    luaL_argcheck(L, std::isfinite(w) && w > 0, 3, "invalid input width");
     const float h = button_height();
     place(x, y, w, h);
     const bool hovered = mouse_in(x, y, w, h);
     if (hovered)
         g_hover_gui = true;
-    if (hovered && g_mouse_pressed) {
-        if (g_click_state.armed.empty())
+    if (!result && (focus || (hovered && g_mouse_pressed)) && (!g_edit.active || g_edit.owner != id)) {
+        if (hovered && g_mouse_pressed && g_click_state.armed.empty())
             g_click_state.armed = g_render_owner + "#input-focus";
+        if (g_edit.active) ime::close();
+        g_edit.result = 0;
         g_edit.active = true;
         g_edit.owner = id;
         g_edit.buf = value;
@@ -612,13 +618,27 @@ int l_gui_input_text(lua_State *L) {
         }
     }
 
-    const std::string shown =
-        editing ? (g_edit.buf + "|") : std::string(value[0] ? value : "(tap to edit)");
+    const bool editing = g_edit.active && g_edit.owner == id;
+    const char *text = editing || result == 1 || result == 3 ? g_edit.buf.c_str() : value;
+    const std::string shown = editing ? g_edit.buf + "|" : std::string(*text ? text : placeholder);
     draw_rect(x, y, w, h, editing ? kBtnActive : (hovered ? kBtnHover : kBtn));
     draw_string(x + 8.0f * g_scale, y + (h - line_height()) * 0.5f, shown.c_str(), kText, 1.0f);
+    lua_pushstring(L, text);
+    if (result) g_edit = EditState{};
+    if (!report) return 1;
+    lua_pushstring(L, result == 1 ? "done" : result == 2 ? "cancel" : result == 3 ? "blur" :
+                      editing ? "editing" : "idle");
+    return 2;
+}
 
-    lua_pushstring(L, editing ? g_edit.buf.c_str() : value);
-    return 1;
+int l_gui_end_input(lua_State *L) {
+    const char *label = luaL_checkstring(L, 1);
+    if (g_edit.owner == gui_mod_id(L) + "#" + label) {
+        g_edit = EditState{};
+        ime::close();
+        kbd::reset();
+    }
+    return 0;
 }
 
 // --------------------------------------------------------------------
@@ -647,7 +667,9 @@ void hide_named_window(NamedWindow *nw) {
     if (!nw)
         return;
     nw->ws.visible = false;
-    if (g_edit.active && g_edit.owner.rfind(nw->key + "#", 0) == 0) {
+    nw->regions.clear();
+    if (g_pointer_owner == nw->key) g_pointer_owner.clear();
+    if (g_edit.owner.rfind(nw->key + "#", 0) == 0) {
         g_edit = EditState{};
         ime::close();
         kbd::reset();
@@ -664,7 +686,7 @@ void apply_window_visible(WindowState *ws, const std::string &id, const bool vis
     ws->visible = visible;
     if (visible)
         return;
-    if (g_edit.active && g_edit.owner.rfind(id + "#", 0) == 0) {
+    if (g_edit.owner.rfind(id + "#", 0) == 0) {
         g_edit = EditState{};
         ime::close();
         kbd::reset();
@@ -723,7 +745,8 @@ int l_gui_set_cursor(lua_State *L) {
         g_ctx->cx = x;
         g_ctx->cy = y;
         g_ctx->prev_h = 0.0f;
-        g_ctx->same_line = false;
+        // 让下一个控件保留显式设置的横坐标。
+        g_ctx->same_line = true;
     }
     return 0;
 }
@@ -777,8 +800,10 @@ NamedWindow *named_from_upvalue(lua_State *L) {
 }
 
 int l_gui_win_show(lua_State *L) {
-    if (NamedWindow *nw = named_from_upvalue(L))
+    if (NamedWindow *nw = named_from_upvalue(L)) {
         nw->ws.visible = true;
+        nw->order = ++g_next_window_order;
+    }
     return 0;
 }
 
@@ -792,7 +817,7 @@ int l_gui_win_toggle(lua_State *L) {
         if (nw->ws.visible)
             hide_named_window(nw);
         else
-            nw->ws.visible = true;
+            return l_gui_win_show(L);
     }
     return 0;
 }
@@ -845,6 +870,10 @@ int l_gui_win_set_pos(lua_State *L) {
         nw->ws.x = x;
         nw->ws.y = y;
         nw->ws.initial_position = false;
+        if (nw == g_active_named && nw->custom && g_ctx) {
+            g_ctx->ox = x;
+            g_ctx->oy = y;
+        }
     }
     return 0;
 }
@@ -861,8 +890,10 @@ int l_gui_win_set_size(lua_State *L) {
     const float w = static_cast<float>(luaL_checknumber(L, i));
     const float h = static_cast<float>(luaL_optnumber(L, i + 1, -1));
     if (NamedWindow *nw = named_from_upvalue(L)) {
-        if (w > 60.0f)
+        if (std::isfinite(w) && w > (nw->custom ? 0.0f : 60.0f)) {
             nw->ws.w = w;
+            if (nw == g_active_named && nw->custom && g_ctx) g_ctx->cw = w;
+        }
         if (h > 0.0f)
             nw->ws.h = h;
     }
@@ -902,8 +933,8 @@ int l_gui_win_destroy(lua_State *L) {
     if (!nw)
         return 0;
     // 延迟到帧末删除：窗口的 draw 回调里可能直接 destroy 自己。
+    hide_named_window(nw);
     nw->destroyed = true;
-    nw->ws.visible = false;
     if (g_pointer_owner == nw->key)
         g_pointer_owner.clear();
     if (g_drag_id == nw->key)
@@ -965,6 +996,19 @@ int l_gui_window(lua_State *L) {
     if (!lua_isnil(L, -1))
         nw.ws.collapsed = lua_toboolean(L, -1) != 0;
     lua_pop(L, 1);
+
+    lua_getfield(L, 1, "custom");
+    nw.custom = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, 1, "passthrough");
+    nw.passthrough = nw.custom && lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, 1, "accept_items");
+    nw.accept_items = lua_isnil(L, -1) || lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    nw.suspended = false;
+    nw.regions.clear();
+    if (nw.custom) nw.ws.collapsed = false;
 
     lua_getfield(L, 1, "close_button");
     if (!lua_isnil(L, -1))
@@ -1209,13 +1253,13 @@ int l_gui_set_content_height(lua_State *L) {
 }
 
 bool image_owned(lua_State *L, const char *id) {
-    const std::string &owner = gui_mod_id(L);
+    const std::string &owner = gui_owner(L)->mod_id;
     return !owner.empty() && std::string(id).rfind(owner + "#", 0) == 0;
 }
 
 int l_gui_load_image(lua_State *L) {
     const char *path = luaL_checkstring(L, 1);
-    const std::string &mod_id = gui_mod_id(L);
+    const std::string &mod_id = gui_owner(L)->mod_id;
     std::string root;
     for (auto &kv : core::lua_mod_handles)
         if (kv.second && kv.second->mod_id == mod_id)
@@ -1225,6 +1269,39 @@ int l_gui_load_image(lua_State *L) {
         lua_pushnil(L);
     else
         lua_pushlstring(L, id.data(), id.size());
+    return 1;
+}
+
+int l_gui_load_resource_image(lua_State *L) {
+    const bool smooth = lua_toboolean(L, 2);
+    const char *path = luaL_checkstring(L, 1);
+    const std::string &mod_id = gui_owner(L)->mod_id;
+    for (const auto &kv : core::lua_mod_handles) {
+        const auto *handle = kv.second;
+        if (!handle || handle->mod_id != mod_id)
+            continue;
+        namespace fs = std::filesystem;
+        const fs::path entry_dir(handle->mod_dir);
+        const fs::path private_dir(handle->private_dir);
+        const fs::path roots[] = {
+            entry_dir / "Image",
+            entry_dir.filename() == "lib" ? entry_dir.parent_path() / "Image" : fs::path{},
+            private_dir / "Resources" / "Image",
+            private_dir / "Image",
+        };
+        for (const auto &root : roots) {
+            std::error_code ec;
+            if (root.empty() || !fs::is_directory(root, ec))
+                continue;
+            const auto id = images::request(mod_id + "#resource", root.string(), path, smooth);
+            if (!id.empty()) {
+                lua_pushlstring(L, id.data(), id.size());
+                return 1;
+            }
+        }
+        break;
+    }
+    lua_pushnil(L);
     return 1;
 }
 
@@ -1243,6 +1320,23 @@ int l_gui_image_status(lua_State *L) {
     lua_pushinteger(L, w);
     lua_pushinteger(L, h);
     return 3;
+}
+
+int l_gui_with_image_texture(lua_State *L) {
+    const char *id = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    const auto texture = image_owned(L, id) ? images::texture_for_draw(id) : nullptr;
+    if (!texture) {
+        lua_pushboolean(L, false);
+        return 1;
+    }
+    // 纹理由图片缓存持有，回调只借用当前的句柄。
+    lua_pushvalue(L, 2);
+    lua_pushlightuserdata(L, texture);
+    if (lua_pcall(L, 1, 0, 0) != LUA_OK)
+        return lua_error(L);
+    lua_pushboolean(L, true);
+    return 1;
 }
 
 int l_gui_image(lua_State *L) {
@@ -1351,7 +1445,9 @@ const luaL_Reg gui_funcs[] = {
     {"scroll_to", l_gui_scroll_to},
     {"image_cache_stats", l_gui_image_cache_stats},
     {"load_image", l_gui_load_image},
+    {"load_resource_image", l_gui_load_resource_image},
     {"image_status", l_gui_image_status},
+    {"with_image_texture", l_gui_with_image_texture},
     {"release_image", l_gui_release_image},
     {"image", l_gui_image},
     {"nine_slice", l_gui_nine_slice},
@@ -1379,6 +1475,7 @@ const luaL_Reg gui_funcs[] = {
     {"collapsing_header", l_gui_collapsing_header},
     {"progress_bar", l_gui_progress_bar},
     {"input_text", l_gui_input_text},
+    {"end_input", l_gui_end_input},
     {"set_title", l_gui_set_title},
     {"set_pos", l_gui_set_pos},
     {"get_pos", l_gui_get_pos},
@@ -1396,3 +1493,28 @@ const luaL_Reg gui_funcs[] = {
     {"toggle_collapsed", l_gui_toggle_collapsed},
     {nullptr, nullptr},
 };
+
+
+int l_gui_input_region(lua_State *L) {
+    if (!g_recording || !g_active_named || !g_active_named->passthrough || g_active_named->L != L)
+        return luaL_error(L, "input_region requires a passthrough window");
+    NamedWindow::Region r{static_cast<float>(luaL_checknumber(L, 1)), static_cast<float>(luaL_checknumber(L, 2)),
+                          static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4))};
+    if (!std::isfinite(r.x) || !std::isfinite(r.y) || !std::isfinite(r.w) || !std::isfinite(r.h) ||
+        r.w <= 0 || r.h <= 0)
+        return luaL_error(L, "invalid input region");
+    g_active_named->regions.push_back(r);
+    return 0;
+}
+
+int l_gui_item_drag(lua_State *L) {
+    if (!g_recording || !g_active_named || g_active_named->L != L)
+        return luaL_error(L, "item_drag requires a window");
+#if defined(__ANDROID__)
+    if (lua_toboolean(L, 1) && g_input_owner == g_active_named->key && g_mouse_down && has_carried_item()) {
+        g_custom_item_drag = true;
+        g_item_drag_picked_up = true;
+    }
+#endif
+    return 0;
+}

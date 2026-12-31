@@ -1,6 +1,8 @@
 #include "api_internal.hpp"
+#include "tile_draw_light.hpp"
 
 #include <algorithm>
+#include <array>
 
 namespace lualoader::lua_api {
 
@@ -91,6 +93,7 @@ struct LuaTileEntry {
     std::vector<std::string> merge_names;
     std::vector<int> adj_ids;
     std::vector<std::string> adj_names;
+    std::array<int, 3> coordinate_heights{};
     int on_drop_ref = LUA_NOREF;
     int on_interact_ref = LUA_NOREF;
     int on_wire_ref = LUA_NOREF;
@@ -106,6 +109,25 @@ static std::vector<LuaTileEntry *> g_lua_tiles;
 
 static LuaTileEntry *tile_from_handle(terraria_tile_handle_t *h) {
     return reinterpret_cast<LuaTileEntry *>(h);
+}
+
+static int object_row_count(terraria_tile_object_style_t style) {
+    switch (style) {
+    case TERRARIA_TILE_OBJECT_CHAIR:
+    case TERRARIA_TILE_OBJECT_TABLE:
+    case TERRARIA_TILE_OBJECT_SAPLING:
+    case TERRARIA_TILE_OBJECT_STYLE_1X2:
+    case TERRARIA_TILE_OBJECT_STYLE_2X2:
+    case TERRARIA_TILE_OBJECT_STYLE_3X2:
+        return 2;
+    case TERRARIA_TILE_OBJECT_BANNER:
+    case TERRARIA_TILE_OBJECT_CLOSED_DOOR:
+    case TERRARIA_TILE_OBJECT_STYLE_3X3:
+    case TERRARIA_TILE_OBJECT_STYLE_3X3_WALL:
+        return 3;
+    default:
+        return 1;
+    }
 }
 
 static terraria_tile_object_style_t parse_object_style(lua_State *L, int idx) {
@@ -367,7 +389,8 @@ static int l_tile_register(lua_State *L) {
     lua_pop(L, 1);
 
     static const char *const allowed[] = {
-        "name", "texture", "outline_texture", "object_style", "solid", "solid_top", "merge_dirt",
+        "name", "texture", "outline_texture", "object_style", "coordinate_heights", "object_height", "origin_x", "origin_y",
+        "solid", "solid_top", "merge_dirt",
         "block_light", "frame_important", "min_pick", "mine_resist", "cut",
         "no_fail", "no_attach", "table", "lava_death", "water_death", "shine",
         "spelunker", "bouncy", "blend_all", "lava_immune_object", "dust_type",
@@ -378,7 +401,7 @@ static int l_tile_register(lua_State *L) {
                           sizeof(allowed) / sizeof(allowed[0]));
 
     bool interaction = false;
-    int frames = 0, frame_height = 0, ticks = 0;
+    int frames = 0, frame_height = 0, ticks = 0, start_y = 0;
     lua_getfield(L, 1, "animation");
     if (!lua_isnil(L, -1)) {
         luaL_checktype(L, -1, LUA_TTABLE);
@@ -389,8 +412,41 @@ static int l_tile_register(lua_State *L) {
         frames = read_table_int_opt(L, -1, "frames", 0);
         frame_height = read_table_int_opt(L, -1, "frame_height", 0);
         ticks = read_table_int_opt(L, -1, "ticks_per_frame", 0);
+        start_y = read_table_int_opt(L, -1, "start_y", 0);
+        if (start_y < 0 || start_y > 32767 || (interaction && start_y != 0))
+            return luaL_error(L, "Invalid animation.start_y");
+        if (start_y > 0 && !terraria_tile_manager_set_loop_start_y)
+            return luaL_error(L, "animation.start_y requires TEFKernel 1.5.4 on Android");
         if (frames < 2 || frame_height <= 0 || ticks <= 0)
             return luaL_error(L, "Invalid tile animation");
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, 1, "object_style");
+    const terraria_tile_object_style_t style = parse_object_style(L, -1);
+    lua_pop(L, 1);
+    const int object_height = read_table_int_opt(L, 1, "object_height", 0);
+    const int origin_x = read_table_int_opt(L, 1, "origin_x", 0);
+    const int origin_y = read_table_int_opt(L, 1, "origin_y", 0);
+    const int rows = object_height > 0 ? object_height : object_row_count(style);
+    if (object_height < 0 || object_height > 3 || origin_x < 0 || origin_x > 2 || origin_y < 0 || origin_y >= rows)
+        return luaL_error(L, "invalid tile object height or origin");
+    std::array<int, 3> heights{};
+    int height_count = 0;
+    lua_getfield(L, 1, "coordinate_heights");
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TTABLE);
+        height_count = rows;
+        if (style == TERRARIA_TILE_OBJECT_NONE || lua_rawlen(L, -1) != static_cast<size_t>(height_count))
+            return luaL_error(L, "coordinate_heights must match the number of rows in object_style");
+        for (int i = 0; i < height_count; ++i) {
+            lua_rawgeti(L, -1, i + 1);
+            const lua_Integer height = luaL_checkinteger(L, -1);
+            if (height < 1 || height > 255)
+                return luaL_error(L, "coordinate_heights entries must be between 1 and 255");
+            heights[i] = static_cast<int>(height);
+            lua_pop(L, 1);
+        }
     }
     lua_pop(L, 1);
 
@@ -399,11 +455,15 @@ static int l_tile_register(lua_State *L) {
     e->owner = handle;
     e->L = L;
     e->name = tile_name;
-
-    lua_getfield(L, 1, "object_style");
-    const terraria_tile_object_style_t style = parse_object_style(L, -1);
-    lua_pop(L, 1);
     e->tile.object_style = style;
+    e->tile.tile_height = object_height;
+    e->tile.origin_x = origin_x;
+    e->tile.origin_y = origin_y;
+    if (height_count > 0) {
+        e->coordinate_heights = heights;
+        e->tile.coordinate_heights = e->coordinate_heights.data();
+        e->tile.coordinate_height_count = height_count;
+    }
 
     const bool is_none = (style == TERRARIA_TILE_OBJECT_NONE);
     const bool def_solid =
@@ -692,7 +752,8 @@ static int l_tile_register(lua_State *L) {
     auto set_animation = interaction ? terraria_tile_manager_set_interaction_animation
                                      : terraria_tile_manager_set_animation;
     if (registered && frames > 0 &&
-        (!set_animation || !set_animation(&e->tile, frames, frame_height, ticks))) {
+        (!set_animation || !set_animation(&e->tile, frames, frame_height, ticks) ||
+         (start_y > 0 && !terraria_tile_manager_set_loop_start_y(&e->tile, start_y)))) {
         terraria_tile_manager_unregister_tile(&e->tile);
         registered = false;
     }
@@ -723,11 +784,17 @@ static int l_tile_register(lua_State *L) {
 }
 
 static const luaL_Reg mod_tile_functions[] = {
+#if defined(__ANDROID__)
+    {"set_draw_lights", tile_light::set},
+#endif
     {"register", l_tile_register},
     {nullptr, nullptr},
 };
 
 void unregister_tiles(lua_mod_handle_t *handle) {
+#if defined(__ANDROID__)
+    if (handle) tile_light::replace(handle, {});
+#endif
     if (!handle)
         return;
     for (size_t i = g_lua_tiles.size(); i-- > 0;) {
@@ -756,6 +823,14 @@ void unregister_tiles(lua_mod_handle_t *handle) {
 
 void add_tile(lua_State *L) {
     luaL_setfuncs(L, mod_tile_functions, 0);
+    lua_pushboolean(L, true);
+    lua_setfield(L, -2, "coordinate_heights_supported");
+#if defined(__ANDROID__)
+    lua_pushboolean(L, terraria_tile_manager_set_loop_start_y != nullptr);
+#else
+    lua_pushboolean(L, false);
+#endif
+    lua_setfield(L, -2, "loop_start_y_supported");
 }
 
 } // namespace lualoader::lua_api

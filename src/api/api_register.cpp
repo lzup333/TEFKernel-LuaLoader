@@ -5,18 +5,93 @@
 #endif
 #include "api_internal.hpp"
 #include "companion_save.hpp"
+#include "tefkernel/terraria/wrapper/language_manager.h"
+
+#include <climits>
 
 namespace lualoader::lua_api {
 
-static int l_content_is_loaded(lua_State *L) {
+static int decode_png(lua_State *L) {
+    size_t size = 0;
+    const char *bytes = luaL_checklstring(L, 1, &size);
+    const auto limit = luaL_optinteger(L, 2, 4194304);
+    int w = 0, h = 0;
+    // 先检查图片头，再分配像素缓冲区。
+    if (limit < 1 || limit > 4194304 || size > 16 * 1024 * 1024 ||
+        !image::png_dimensions(bytes, size, w, h) || w <= 0 || h <= 0 || w > limit / h) {
+        lua_pushnil(L);
+        lua_pushliteral(L, "invalid or oversized PNG");
+        return 2;
+    }
+    std::vector<unsigned char> pixels;
+    if (!image::decode_png(bytes, size, pixels, w, h)) {
+        lua_pushnil(L);
+        lua_pushliteral(L, "PNG decode failed");
+        return 2;
+    }
+    lua_pushlstring(L, reinterpret_cast<const char *>(pixels.data()), pixels.size());
+    lua_pushinteger(L, w);
+    lua_pushinteger(L, h);
+    return 3;
+}
+
+static int current_language(lua_State *L) {
+    // 顺序与language_culture_t一致，语言键与物品、设置和按键共用。
+    static constexpr const char *codes[] = {
+        nullptr, "en", "de", "it", "fr", "es", "ru", "zh", "pt", "pl", "ja", "ko", "zh-hant"
+    };
+    static_assert(std::size(codes) == LANGUAGE_CHINESE_TRADITIONAL + 1);
+    const int id = terraria_language_manager_get_current_culture
+        ? terraria_language_manager_get_current_culture() : LANGUAGE_UNKNOWN;
+    if (id <= 0 || id > LANGUAGE_CHINESE_TRADITIONAL) {
+        lua_pushnil(L);
+        lua_pushinteger(L, 0);
+    } else {
+        lua_pushstring(L, codes[id]);
+        lua_pushinteger(L, id);
+    }
+    return 2;
+}
+
+static terraria_content_kind_t lua_content_kind(lua_State *L) {
     static const char *const names[] = {"item", "projectile", "tile", "buff", "npc", "prefix", nullptr};
     static constexpr terraria_content_kind_t kinds[] = {
         TERRARIA_CONTENT_ITEM, TERRARIA_CONTENT_PROJECTILE, TERRARIA_CONTENT_TILE,
         TERRARIA_CONTENT_BUFF, TERRARIA_CONTENT_NPC, TERRARIA_CONTENT_PREFIX,
     };
-    const int kind = luaL_checkoption(L, 1, nullptr, names);
-    const char *name = check_content_reference(L, 2);
-    lua_pushboolean(L, resolve_content_id(kinds[kind], name) >= 0);
+    return kinds[luaL_checkoption(L, 1, nullptr, names)];
+}
+
+static int resolve_lua_content(lua_State *L) {
+    const auto kind = lua_content_kind(L);
+    return resolve_content_id(kind, check_content_reference(L, 2));
+}
+
+static int l_content_is_loaded(lua_State *L) {
+    lua_pushboolean(L, resolve_lua_content(L) >= 0);
+    return 1;
+}
+
+static int l_content_id(lua_State *L) {
+    const int id = resolve_lua_content(L);
+    if (id < 0)
+        lua_pushnil(L);
+    else
+        lua_pushinteger(L, id);
+    return 1;
+}
+
+static int l_content_reference(lua_State *L) {
+    const auto kind = lua_content_kind(L);
+    const auto id = luaL_checkinteger(L, 2);
+    terraria_content_info_t info{};
+    if (id < 0 || id > INT_MAX || !terraria_content_get ||
+        !terraria_content_get(kind, static_cast<int>(id), &info) ||
+        !info.loader_id || !info.mod_id || !info.internal_name) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushfstring(L, "%s:%s:%s", info.loader_id, info.mod_id, info.internal_name);
     return 1;
 }
 
@@ -104,6 +179,8 @@ void register_api(lua_State *L, lua_mod_handle_t *handle) {
 
     lua_pushcfunction(L, l_mod_read_file);
     lua_setfield(L, -2, "read_file");
+    lua_pushcfunction(L, decode_png);
+    lua_setfield(L, -2, "decode_png");
     lua_pushcfunction(L, l_mod_write_file);
     lua_setfield(L, -2, "write_file");
     lua_pushcfunction(L, l_mod_file_exists);
@@ -130,6 +207,10 @@ void register_api(lua_State *L, lua_mod_handle_t *handle) {
     lua_newtable(L);
     lua_pushcfunction(L, l_content_is_loaded);
     lua_setfield(L, -2, "is_loaded");
+    lua_pushcfunction(L, l_content_id);
+    lua_setfield(L, -2, "id");
+    lua_pushcfunction(L, l_content_reference);
+    lua_setfield(L, -2, "reference");
     lua_setfield(L, -2, "content");
 
     lua_newtable(L);
@@ -155,6 +236,11 @@ void register_api(lua_State *L, lua_mod_handle_t *handle) {
     lua_newtable(L);
     add_net(L);
     lua_setfield(L, -2, "net");
+
+    lua_newtable(L);
+    lua_pushcfunction(L, current_language);
+    lua_setfield(L, -2, "current");
+    lua_setfield(L, -2, "language");
 
     lua_newtable(L);
     add_recipe(L);

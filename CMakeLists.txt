@@ -72,6 +72,15 @@ endif()
 
 add_library(LuaLoader SHARED ${LUALOADER_SOURCES})
 
+# 运行时上报与发行包共用版本，避免启动日志和管理器显示不同版本。
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Info.json")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/Info.json" LUALOADER_INFO)
+string(JSON LUALOADER_VERSION GET "${LUALOADER_INFO}" version)
+string(JSON LUALOADER_VERSION_CODE GET "${LUALOADER_INFO}" versionCode)
+target_compile_definitions(LuaLoader PRIVATE
+        LUALOADER_VERSION="${LUALOADER_VERSION}"
+        LUALOADER_VERSION_CODE=${LUALOADER_VERSION_CODE})
+
 target_include_directories(LuaLoader
         PUBLIC
         includes
@@ -86,6 +95,13 @@ target_link_libraries(LuaLoader
         lua
         libffi
 )
+
+if (ANDROID)
+    # 内核以 RTLD_GLOBAL 加载插件，展开运行时只能供 LuaLoader 自身使用。
+    set(LUALOADER_UNWIND_MAP "${CMAKE_CURRENT_SOURCE_DIR}/toolchains/android-unwind.map")
+    target_link_options(LuaLoader PRIVATE "-Wl,--version-script=${LUALOADER_UNWIND_MAP}")
+    set_property(TARGET LuaLoader APPEND PROPERTY LINK_DEPENDS "${LUALOADER_UNWIND_MAP}")
+endif()
 
 # 原生 GUI 默认编译进 Loader（无需额外开关）
 target_compile_definitions(LuaLoader PRIVATE LUALOADER_GUI=1)

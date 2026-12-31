@@ -10,6 +10,7 @@
 - [创建并打包 Mod](getting-started.md)
 - [入口、生命周期和内容注册规则](schema-3.md)
 - [日志、文件和存档](mod.md)
+- [查询当前语言](mod.md#查询当前语言)
 - [常见问题](pitfalls.md)
 
 ## 开发功能
