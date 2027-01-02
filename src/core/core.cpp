@@ -154,7 +154,7 @@ void parse_runtime_manifest(const nlohmann::json &root, lualoader::lua_mod_handl
                             bool &multiplayer_safe) {
     if (!root.is_object())
         throw std::invalid_argument("luamod.json: root must be an object");
-    reject_unknown_keys(root, {"schema_version", "entry", "api_version", "version", "multiplayer"},
+    reject_unknown_keys(root, {"schema_version", "entry", "api_version", "version", "multiplayer", "display_name"},
                         "luamod.json");
 
     if (require_positive_int(root, "schema_version", "luamod.json") != 3 ||
@@ -176,6 +176,8 @@ void parse_runtime_manifest(const nlohmann::json &root, lualoader::lua_mod_handl
     reject_unknown_keys(version, {"name", "code"}, "luamod.json.version");
     handle->info.version = require_string(version, "name", "luamod.json.version");
     handle->info.version_code = require_positive_int(version, "code", "luamod.json.version");
+    if (root.contains("display_name"))
+        handle->info.display_name = require_string(root, "display_name", "luamod.json");
 
     if (!root.contains("multiplayer") || !root.at("multiplayer").is_object())
         throw std::invalid_argument("luamod.json: 'multiplayer' must be an object");

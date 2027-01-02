@@ -4,12 +4,25 @@
 #include "keybind.hpp"
 #endif
 #include "api_internal.hpp"
+#include "core.hpp"
 #include "companion_save.hpp"
 #include "tefkernel/terraria/wrapper/language_manager.h"
 
 #include <climits>
 
 namespace lualoader::lua_api {
+
+static int l_content_mod_display_name(lua_State *L) {
+    const char *mod_id = luaL_checkstring(L, 1);
+    const auto it = core::lua_mod_handles.find(mod_id);
+    if (it == core::lua_mod_handles.end() || it->second->info.display_name.empty()) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const auto &name = it->second->info.display_name;
+    lua_pushlstring(L, name.data(), name.size());
+    return 1;
+}
 
 static int decode_png(lua_State *L) {
     size_t size = 0;
@@ -211,6 +224,8 @@ void register_api(lua_State *L, lua_mod_handle_t *handle) {
     lua_setfield(L, -2, "id");
     lua_pushcfunction(L, l_content_reference);
     lua_setfield(L, -2, "reference");
+    lua_pushcfunction(L, l_content_mod_display_name);
+    lua_setfield(L, -2, "mod_display_name");
     lua_setfield(L, -2, "content");
 
     lua_newtable(L);

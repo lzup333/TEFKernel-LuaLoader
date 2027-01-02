@@ -36,6 +36,7 @@ namespace lualoader {
 struct lua_mod_info_t {
     int version_code{1};
     std::string version{"1.0.0"};
+    std::string display_name;
 
 };
 
