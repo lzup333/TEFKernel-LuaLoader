@@ -1,5 +1,7 @@
 # Buff
 
+PE的Buff说明可用Lua字符串里的`\n`换行。原版提示会分别测量名称和说明，再由SpriteBatch绘制说明。
+
 `reapply_cap` 和 `npc_reapply_cap` 分别设置玩家和 NPC 重复施加时的累加上限，单位为帧。
 
 在 `load()` 中注册，再用名称施加：
