@@ -1,0 +1,8 @@
+{
+  local:
+    _Unwind_*;
+    __unw_*;
+    unw_*;
+  global:
+    *;
+};
